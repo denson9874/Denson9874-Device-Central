@@ -257,6 +257,8 @@ class TestHookPreTool(unittest.TestCase):
         self.assertEqual(self.eval_cmd(kit_sh, cwd=self.wt, system="Linux")[0], "allow")
 
     def test_06_native_edit_guards_and_redir_path_traversal(self):
+        # Use a workspace path outside /tmp so Linux (where TMPDIR=/tmp) tests real non-/tmp targets.
+        ws_cwd = SCRIPTS_DIR.parent.parent.resolve()
         denied = [
             "sed -i 's/a/b/' file.txt",
             "perl -pi -e 's/a/b/' file.txt",
@@ -267,14 +269,14 @@ class TestHookPreTool(unittest.TestCase):
             ": > AGENTS.md",
             "> AGENTS.md",
             "tee AGENTS.md",
-            f"echo hi > /tmp/../../{str(self.wt).lstrip('/')}/AGENTS.md",
-            f"echo hi > {self.wt}/../escape.txt",
+            f"echo hi > /tmp/../../{str(ws_cwd).lstrip('/')}/AGENTS.md",
+            f"echo hi > {ws_cwd}/../escape.txt",
             f"rm -rf {self.pinned}",
             f"rm -rf {self.pinned}/rom_build/..",
         ]
         for cmd in denied:
             with self.subTest(cmd=cmd):
-                self.assertEqual(self.eval_cmd(cmd, cwd=self.wt)[0], "deny")
+                self.assertEqual(self.eval_cmd(cmd, cwd=ws_cwd)[0], "deny")
 
         allowed = [
             "perl -e 'print @ARGV' -- -info",
@@ -287,7 +289,7 @@ class TestHookPreTool(unittest.TestCase):
         ]
         for cmd in allowed:
             with self.subTest(cmd=cmd):
-                self.assertEqual(self.eval_cmd(cmd, cwd=self.wt)[0], "allow")
+                self.assertEqual(self.eval_cmd(cmd, cwd=ws_cwd)[0], "allow")
 
     def test_07_subprocess_malformed_json_and_unbalanced_quotes_failsafe(self):
         rc, out, _ = _run_hook(PRE_SCRIPT, "{not valid json")
