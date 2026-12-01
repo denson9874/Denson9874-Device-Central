@@ -1,0 +1,46 @@
+{
+  "expressiveos-pre-tool-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command|write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -B ./scripts/hook-pre-tool.py",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  },
+  "expressiveos-post-edit-verify": {
+    "PostToolUse": [
+      {
+        "matcher": "write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -B ./scripts/hook-post-edit.py",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  },
+  "expressiveos-verify-relay-and-stop": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "python3 -B ./scripts/hook-gate-relay.py",
+        "timeout": 10
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python3 -B ./scripts/hook-gate-relay.py",
+        "timeout": 20
+      }
+    ]
+  }
+}

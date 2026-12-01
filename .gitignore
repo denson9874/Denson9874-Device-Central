@@ -14,3 +14,19 @@ __pycache__/
 keybox.xml
 custom.pif.prop
 
+# Signing keys, keystores, and runtime secrets
+*.pk8
+*.jks
+*.keystore
+*.p12
+.dev.vars
+.env
+.env.*
+
+# Clean-room RE workspace and local JS/Cloudflare build artifacts
+.reference/
+node_modules/
+.wrangler/
+.cloudflare/
+dist/
+tools/expressiveos_flasher/e2e/out/
