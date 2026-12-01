@@ -46,6 +46,32 @@ def find_pkg_root(path: Path) -> Path | None:
     return None
 
 
+def _find_update_aosp() -> Path | None:
+    direct = [
+        WORKSPACE_ROOT / "expressiveos-cheetah/sources/update-aosp.py",
+        WORKSPACE_ROOT / "rom_build/kit-silk-aurora/expressiveos-cheetah/sources/update-aosp.py",
+    ]
+    for cand in direct:
+        if cand.is_file():
+            return cand
+    rb = WORKSPACE_ROOT / "rom_build"
+    if rb.is_dir():
+        for cand in sorted(rb.glob("*/expressiveos-cheetah/sources/update-aosp.py")):
+            if cand.is_file():
+                return cand
+    return None
+
+
+def _is_repo_manifest_xml(path: Path) -> bool:
+    if path.name != "default.xml":
+        return False
+    try:
+        head = path.read_text(encoding="utf-8", errors="replace")[:4096]
+    except OSError:
+        return False
+    return "<manifest" in head
+
+
 def verify_file(path: Path) -> tuple[str, str]:
     """Returns (status: 'ok'|'fail'|'skip', detail)."""
     if not path.is_file():
@@ -68,22 +94,22 @@ def verify_file(path: Path) -> tuple[str, str]:
             return "ok", ""
         except SyntaxError as e:
             return "fail", f"[python ast] {path}:{e.lineno}:{e.offset}: {e.msg}"
+        except (UnicodeDecodeError, ValueError) as e:
+            return "fail", f"[python ast] {path}: {e}"
+        except OSError:
+            return "skip", ""
 
     if ext == ".xml":
         if shutil.which("xmllint"):
             rc, out = run_cmd(["xmllint", "--noout", str(path)], timeout=5)
             if rc != 0:
                 return "fail", f"[xmllint] {out}"
-        if path.name == "default.xml":
-            for cand in (
-                WORKSPACE_ROOT / "rom_build/kit-silk-aurora/expressiveos-cheetah/sources/update-aosp.py",
-                WORKSPACE_ROOT / "expressiveos-cheetah/sources/update-aosp.py",
-            ):
-                if cand.is_file():
-                    rc, out = run_cmd(["python3", "-B", str(cand), "lint", str(path)], timeout=8)
-                    if rc != 0:
-                        return "fail", f"[update-aosp lint] {out}"
-                    break
+        if _is_repo_manifest_xml(path):
+            cand = _find_update_aosp()
+            if cand is not None:
+                rc, out = run_cmd(["python3", "-B", str(cand), "lint", str(path)], timeout=8)
+                if rc != 0:
+                    return "fail", f"[update-aosp lint] {out}"
         return "ok", ""
 
     if ext in (".kt", ".java"):
@@ -122,6 +148,8 @@ def verify_file(path: Path) -> tuple[str, str]:
 
 def update_state(conv_id: str, file_path: str, status: str, detail: str) -> None:
     st_path, lk_path = state_paths(conv_id)
+    if status == "ok" and not st_path.is_file():
+        return
     lk_path.parent.mkdir(parents=True, exist_ok=True)
     with open(lk_path, "w") as lf:
         fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
@@ -144,9 +172,12 @@ def update_state(conv_id: str, file_path: str, status: str, detail: str) -> None
                     "digest": digest,
                     "surfaced_digest": prev.get("surfaced_digest", ""),
                 }
-            tmp = st_path.with_suffix(".json.tmp")
-            tmp.write_text(json.dumps(state, indent=2), encoding="utf-8")
-            os.replace(tmp, st_path)
+            if not files:
+                st_path.unlink(missing_ok=True)
+            else:
+                tmp = st_path.with_suffix(".json.tmp")
+                tmp.write_text(json.dumps(state, indent=2), encoding="utf-8")
+                os.replace(tmp, st_path)
         finally:
             fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
 
@@ -175,12 +206,19 @@ def main() -> int:
     conv_id = data.get("conversationId") or "default"
 
     if raw_path:
-        p = Path(raw_path)
-        if not p.is_absolute():
-            p = Path(data.get("cwd") or WORKSPACE_ROOT) / p
-        status, detail = verify_file(p)
-        if status in ("ok", "fail"):
-            update_state(conv_id, str(p), status, detail)
+        try:
+            p = Path(raw_path)
+            if not p.is_absolute():
+                p = Path(data.get("cwd") or WORKSPACE_ROOT) / p
+            try:
+                p = p.resolve()
+            except OSError:
+                pass
+            status, detail = verify_file(p)
+            if status in ("ok", "fail"):
+                update_state(conv_id, str(p), status, detail)
+        except Exception:
+            pass
 
     sys.stdout.write("{}\n")
     return 0

@@ -23,14 +23,14 @@ from typing import List, Optional, Tuple
 PINNED_ROOT = Path("/Users/densond/Developer/ExpressiveOS").resolve()
 
 ROOT_MUTATING_GIT_SUBCMDS = {
-    "checkout", "switch", "reset", "rebase", "merge", "cherry-pick",
+    "add", "checkout", "switch", "reset", "rebase", "merge", "cherry-pick",
     "pull", "commit", "stash", "clean", "am", "apply", "revert",
     "restore", "rm", "mv",
 }
 PROTECTED_BRANCH_RE = re.compile(r"(?:^|[:/+])(main|master|expressiveos-2\.0)$")
 PROTECTED_HEAD_REFS = {"refs/heads/main", "refs/heads/master", "refs/heads/expressiveos-2.0"}
-WRAPPER_CMDS = {"env", "command", "nohup", "time", "nice", "sudo"}
-SHELL_CONTROL_WORDS = {"!", "do", "then", "else"}
+WRAPPER_CMDS = {"env", "command", "nohup", "time", "nice", "sudo", "exec"}
+SHELL_CONTROL_WORDS = {"!", "do", "then", "else", "if", "elif", "while", "until", "{"}
 SHELL_CMDS = {"sh", "bash", "zsh", "dash"}
 TIMEOUT_CMDS = {"timeout", "gtimeout"}
 NPM_MUTATE_SUBCMDS = {
@@ -47,6 +47,11 @@ FASTBOOT_VAL_FLAGS = {
 ADB_VAL_FLAGS = {"-s", "-t", "-H", "-P", "-L"}
 CF_WRANGLER_VAL_FLAGS = {"-c", "--config", "-e", "--env", "--cwd"}
 GH_VAL_FLAGS = {"-R", "--repo"}
+GH_PR_CREATE_VAL_FLAGS = {
+    "-R", "--repo", "-t", "--title", "-b", "--body", "-F", "--body-file",
+    "-B", "--base", "-H", "--head", "-a", "--assignee", "-l", "--label",
+    "-m", "--milestone", "-p", "--project", "-r", "--reviewer", "-T", "--template",
+}
 GIT_PUSH_VAL_FLAGS = {"-o", "--push-option", "--repo", "--receive-pack", "--exec"}
 PY_TEST_FILE_RE = re.compile(r"(?:^|/)(?:test_[^/]+|[^/]+[-_]test)\.py$")
 SH_TEST_FILE_RE = re.compile(r"(?:^|/)[^/]+[-_]test\.sh$")
@@ -63,14 +68,90 @@ LOCK_OR_PIN_FILE_RE = re.compile(
 )
 SAFE_REDIR_PREFIXES = ("/dev/", "/tmp/", "/private/tmp/", ".reference/reports/")
 ALARM_EXEC_RE = re.compile(r"\balarm\s*\(?\s*[1-9]\d*\s*\)?\b.*\bexec\b", re.DOTALL)
+MAX_EVAL_DEPTH = 8
 
 
 @dataclass
 class Segment:
     tokens: List[str] = field(default_factory=list)
     redirs: List[Tuple[str, str]] = field(default_factory=list)
+    substs: List[str] = field(default_factory=list)
     subshell_open: int = 0
     subshell_close: int = 0
+
+
+def _scan_paren_subst(cmdline: str, start: int) -> Tuple[str, int, bool]:
+    """Scan `$(...)`, `<(...)`, or `>(...)` starting at index of opener prefix."""
+    n = len(cmdline)
+    i = start + 2
+    depth = 1
+    in_sq = False
+    in_dq = False
+    while i < n:
+        ch = cmdline[i]
+        nxt = cmdline[i + 1] if i + 1 < n else ""
+        if in_sq:
+            if ch == "'":
+                in_sq = False
+            i += 1
+            continue
+        if in_dq:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == '"':
+                in_dq = False
+                i += 1
+                continue
+            if ch == "$" and nxt == "(" and cmdline[i : i + 3] != "$((":
+                depth += 1
+                i += 2
+                continue
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if ch == "'":
+            in_sq = True
+            i += 1
+            continue
+        if ch == '"':
+            in_dq = True
+            i += 1
+            continue
+        if ch == "(":
+            depth += 1
+            i += 1
+            continue
+        if ch == ")":
+            depth -= 1
+            if depth == 0:
+                return cmdline[start + 2 : i], i + 1, True
+            i += 1
+            continue
+        i += 1
+    return "", n, False
+
+
+def _scan_backtick(cmdline: str, start: int) -> Tuple[str, int, bool]:
+    """Scan backtick command substitution starting at opening backtick."""
+    n = len(cmdline)
+    i = start + 1
+    inner: List[str] = []
+    while i < n:
+        ch = cmdline[i]
+        if ch == "\\" and i + 1 < n:
+            nxt = cmdline[i + 1]
+            if nxt in ("$", "`", "\\", '"'):
+                inner.append(nxt)
+                i += 2
+                continue
+        if ch == "`":
+            return "".join(inner), i + 1, True
+        inner.append(ch)
+        i += 1
+    return "", n, False
 
 
 def tokenize_shell(cmdline: str) -> Tuple[List[Segment], bool]:
@@ -83,7 +164,6 @@ def tokenize_shell(cmdline: str) -> Tuple[List[Segment], bool]:
     n = len(cmdline)
     in_sq = False
     in_dq = False
-    cmd_subst_depth = 0
     pending_redir: Optional[str] = None
 
     def flush_tok() -> None:
@@ -102,7 +182,7 @@ def tokenize_shell(cmdline: str) -> Tuple[List[Segment], bool]:
     def flush_seg() -> None:
         nonlocal cur
         flush_tok()
-        if cur.tokens or cur.redirs or cur.subshell_open or cur.subshell_close:
+        if cur.tokens or cur.redirs or cur.substs or cur.subshell_open or cur.subshell_close:
             segments.append(cur)
             cur = Segment()
 
@@ -125,6 +205,20 @@ def tokenize_shell(cmdline: str) -> Tuple[List[Segment], bool]:
             elif ch == '"':
                 in_dq = False
                 i += 1
+            elif ch == "$" and nxt == "(" and cmdline[i : i + 3] != "$((":
+                inner, next_i, ok = _scan_paren_subst(cmdline, i)
+                if not ok:
+                    return segments, False
+                cur.substs.append(inner)
+                buf.append(cmdline[i:next_i])
+                i = next_i
+            elif ch == "`":
+                inner, next_i, ok = _scan_backtick(cmdline, i)
+                if not ok:
+                    return segments, False
+                cur.substs.append(inner)
+                buf.append(cmdline[i:next_i])
+                i = next_i
             else:
                 buf.append(ch)
                 i += 1
@@ -161,11 +255,34 @@ def tokenize_shell(cmdline: str) -> Tuple[List[Segment], bool]:
                 return segments, False
             continue
 
-        if ch == "$" and nxt == "(":
-            cmd_subst_depth += 1
+        if ch == "$" and nxt == "(" and cmdline[i : i + 3] != "$((":
+            inner, next_i, ok = _scan_paren_subst(cmdline, i)
+            if not ok:
+                return segments, False
             has_token = True
-            buf.append("$(")
-            i += 2
+            cur.substs.append(inner)
+            buf.append(cmdline[i:next_i])
+            i = next_i
+            continue
+
+        if ch in ("<", ">") and nxt == "(":
+            inner, next_i, ok = _scan_paren_subst(cmdline, i)
+            if not ok:
+                return segments, False
+            has_token = True
+            cur.substs.append(inner)
+            buf.append(cmdline[i:next_i])
+            i = next_i
+            continue
+
+        if ch == "`":
+            inner, next_i, ok = _scan_backtick(cmdline, i)
+            if not ok:
+                return segments, False
+            has_token = True
+            cur.substs.append(inner)
+            buf.append(cmdline[i:next_i])
+            i = next_i
             continue
 
         if ch == "'":
@@ -236,12 +353,6 @@ def tokenize_shell(cmdline: str) -> Tuple[List[Segment], bool]:
             continue
 
         if ch == ")":
-            if cmd_subst_depth > 0:
-                cmd_subst_depth -= 1
-                has_token = True
-                buf.append(")")
-                i += 1
-                continue
             flush_seg()
             if segments:
                 segments[-1].subshell_close += 1
@@ -297,6 +408,7 @@ def tokenize_shell(cmdline: str) -> Tuple[List[Segment], bool]:
                         else:
                             cur.tokens.extend(sub_segs[0].tokens)
                             cur.redirs.extend(sub_segs[0].redirs)
+                            cur.substs.extend(sub_segs[0].substs)
                             cur.subshell_open += sub_segs[0].subshell_open
                             cur.subshell_close += sub_segs[0].subshell_close
                             for extra in sub_segs[1:]:
@@ -315,6 +427,27 @@ def tokenize_shell(cmdline: str) -> Tuple[List[Segment], bool]:
                         i = n
                     flush_seg()
                     continue
+            continue
+
+        if ch == "<":
+            fd_prefix = "".join(buf) if has_token and "".join(buf) == "0" else None
+            if fd_prefix is not None:
+                buf.clear()
+                has_token = False
+            else:
+                flush_tok()
+            if nxt in ("&", ">"):
+                op = (fd_prefix or "") + ch + nxt
+                i += 2
+                if op.endswith("&"):
+                    while i < n and (cmdline[i].isdigit() or cmdline[i] == "-"):
+                        i += 1
+                    continue
+                pending_redir = op
+            else:
+                op = (fd_prefix or "") + ch
+                i += 1
+                pending_redir = op
             continue
 
         has_token = True
@@ -377,11 +510,12 @@ def unwrap_command(tokens: List[str]) -> Tuple[List[str], bool]:
             idx += 1
             while idx < n and (tokens[idx].startswith("-") or re.match(r"^[A-Za-z_]\w*=", tokens[idx])):
                 fl = tokens[idx]
-                idx += 1
-                if fl in ("-u", "-C", "-n") and idx < n:
+                if fl == "--":
                     idx += 1
-            if idx < n and tokens[idx] == "--":
+                    break
                 idx += 1
+                if (fl in ("-u", "-C", "-n") or (base == "exec" and fl == "-a")) and idx < n:
+                    idx += 1
             continue
         break
     return tokens[idx:], has_timeout
@@ -459,44 +593,84 @@ def read_git_head_ref(toplevel: Optional[Path]) -> Optional[str]:
     return None
 
 
-def parse_git_invocation(tokens: List[str], eff_cwd: Path) -> Tuple[Path, Optional[str], List[str]]:
-    target = eff_cwd
+def _expand_shell_vars(val: str, env_vars: dict[str, str]) -> str:
+    """Expand `$VAR` and `${VAR}` using tracked shell assignments (and os.environ fallback)."""
+    def repl(m: re.Match[str]) -> str:
+        name = m.group(1) or m.group(2)
+        if name in env_vars:
+            return env_vars[name]
+        if name in os.environ:
+            return os.environ[name]
+        return m.group(0)
+
+    return re.sub(r"\$\{([A-Za-z_]\w*)\}|\$([A-Za-z_]\w*)", repl, val)
+
+
+def parse_git_invocation(
+    tokens: List[str], eff_cwd: Path, env_vars: Optional[dict[str, str]] = None
+) -> Tuple[Optional[Path], Optional[str], List[str]]:
+    vars_map = env_vars or {}
+    target: Optional[Path] = eff_cwd
     i = 1
     n = len(tokens)
     while i < n:
         tok = tokens[i]
         if tok == "-C" and i + 1 < n:
-            p = Path(os.path.expanduser(tokens[i + 1]))
-            target = p if p.is_absolute() else (target / p)
+            raw = _expand_shell_vars(tokens[i + 1], vars_map)
+            if "$" in raw:
+                target = None
+            else:
+                p = Path(os.path.expanduser(raw))
+                target = p if p.is_absolute() else ((target or eff_cwd) / p)
             i += 2
             continue
         if tok.startswith("-C") and len(tok) > 2:
-            p = Path(os.path.expanduser(tok[2:]))
-            target = p if p.is_absolute() else (target / p)
+            raw = _expand_shell_vars(tok[2:], vars_map)
+            if "$" in raw:
+                target = None
+            else:
+                p = Path(os.path.expanduser(raw))
+                target = p if p.is_absolute() else ((target or eff_cwd) / p)
             i += 1
             continue
         if tok.startswith("--work-tree="):
-            p = Path(os.path.expanduser(tok.split("=", 1)[1]))
-            target = p if p.is_absolute() else (target / p)
+            raw = _expand_shell_vars(tok.split("=", 1)[1], vars_map)
+            if "$" in raw:
+                target = None
+            else:
+                p = Path(os.path.expanduser(raw))
+                target = p if p.is_absolute() else ((target or eff_cwd) / p)
             i += 1
             continue
         if tok == "--work-tree" and i + 1 < n:
-            p = Path(os.path.expanduser(tokens[i + 1]))
-            target = p if p.is_absolute() else (target / p)
+            raw = _expand_shell_vars(tokens[i + 1], vars_map)
+            if "$" in raw:
+                target = None
+            else:
+                p = Path(os.path.expanduser(raw))
+                target = p if p.is_absolute() else ((target or eff_cwd) / p)
             i += 2
             continue
         if tok.startswith("--git-dir="):
-            gd = Path(os.path.expanduser(tok.split("=", 1)[1]))
-            gd = gd if gd.is_absolute() else (target / gd)
-            if gd.name == ".git":
-                target = gd.parent
+            raw = _expand_shell_vars(tok.split("=", 1)[1], vars_map)
+            if "$" in raw:
+                target = None
+            else:
+                gd = Path(os.path.expanduser(raw))
+                gd = gd if gd.is_absolute() else ((target or eff_cwd) / gd)
+                if gd.name == ".git":
+                    target = gd.parent
             i += 1
             continue
         if tok == "--git-dir" and i + 1 < n:
-            gd = Path(os.path.expanduser(tokens[i + 1]))
-            gd = gd if gd.is_absolute() else (target / gd)
-            if gd.name == ".git":
-                target = gd.parent
+            raw = _expand_shell_vars(tokens[i + 1], vars_map)
+            if "$" in raw:
+                target = None
+            else:
+                gd = Path(os.path.expanduser(raw))
+                gd = gd if gd.is_absolute() else ((target or eff_cwd) / gd)
+                if gd.name == ".git":
+                    target = gd.parent
             i += 2
             continue
         if tok in ("-c", "--namespace", "--super-prefix") and i + 1 < n:
@@ -528,6 +702,98 @@ def parse_npm_positionals(args: List[str]) -> List[str]:
     return pos
 
 
+def _extract_shell_script_arg(args: List[str]) -> Optional[str]:
+    """Return the first script path argument passed to sh/bash/zsh/dash (skipping options like `-o pipefail`)."""
+    i = 0
+    n = len(args)
+    while i < n:
+        a = args[i]
+        if a == "--":
+            return args[i + 1] if i + 1 < n else None
+        if a in ("-o", "+o") and i + 1 < n:
+            i += 2
+            continue
+        if a.startswith("-") and a != "-":
+            if not a.startswith("--") and "c" in a[1:]:
+                return None
+            i += 1
+            continue
+        if a.startswith("+") and len(a) > 1:
+            i += 1
+            continue
+        return a
+    return None
+
+
+def _arg_targets_secret(cmd: str, arg: str) -> bool:
+    """Detect secret/keystore filenames across direct args and curl `@file`/`field=@file`/`-Tfile` forms."""
+    if not arg:
+        return False
+    if not arg.startswith("-") and SECRET_FILE_RE.search(arg):
+        return True
+    if cmd == "curl":
+        candidates: List[str] = []
+        if arg.startswith(("-d", "-F", "-T", "-K", "-E")) and len(arg) > 2:
+            candidates.append(arg[2:])
+        if "=" in arg:
+            candidates.append(arg.split("=", 1)[1])
+        if arg.startswith(("@", "<")):
+            candidates.append(arg[1:])
+        for cand in candidates:
+            cleaned = cand.lstrip("@<")
+            if ";" in cleaned:
+                cleaned = cleaned.split(";", 1)[0]
+            if cleaned and SECRET_FILE_RE.search(cleaned):
+                return True
+    return False
+
+
+def _perl_has_inplace(args: List[str]) -> bool:
+    """Return True if perl options (before `--` or script arg) include `-i`."""
+    i = 0
+    n = len(args)
+    while i < n:
+        a = args[i]
+        if a == "--" or not a.startswith("-") or a == "-":
+            break
+        if a in ("-e", "-E", "-I", "-M", "-m") and i + 1 < n:
+            i += 2
+            continue
+        if a.startswith("-i"):
+            return True
+        if not a.startswith("--"):
+            flags = a[1:]
+            # Stop checking bundled chars at option-taking flags (`e`, `E`, `I`, `M`, `m`, `x`)
+            for idx_c, ch_f in enumerate(flags):
+                if ch_f == "i":
+                    return True
+                if ch_f in ("e", "E", "I", "M", "m", "x"):
+                    if idx_c == len(flags) - 1 and i + 1 < n:
+                        i += 1
+                    break
+        i += 1
+    return False
+
+
+def _has_flag_skipping_vals(args: List[str], long_flag: str, short_char: str, val_flags: set[str]) -> bool:
+    """Check whether long_flag or short_char is present as a real flag (not a value of val_flags)."""
+    i = 0
+    n = len(args)
+    while i < n:
+        a = args[i]
+        if a == "--":
+            break
+        if a == long_flag:
+            return True
+        if a in val_flags and i + 1 < n:
+            i += 2
+            continue
+        if a.startswith("-") and not a.startswith("--") and short_char in a[1:]:
+            return True
+        i += 1
+    return False
+
+
 def is_linux_only_kit_test(tokens: List[str]) -> Optional[str]:
     if not tokens:
         return None
@@ -536,11 +802,9 @@ def is_linux_only_kit_test(tokens: List[str]) -> Optional[str]:
     if LINUX_ONLY_KIT_TEST_RE.search(raw0):
         return raw0
     if base in SHELL_CMDS:
-        for a in tokens[1:]:
-            if a.startswith("-") and not a.startswith("--") and "c" in a[1:]:
-                break
-            if not a.startswith("-") and LINUX_ONLY_KIT_TEST_RE.search(a):
-                return a
+        script_arg = _extract_shell_script_arg(tokens[1:])
+        if script_arg and LINUX_ONLY_KIT_TEST_RE.search(script_arg):
+            return script_arg
     return None
 
 
@@ -559,13 +823,32 @@ def is_timeout_required_cmd(tokens: List[str]) -> Optional[str]:
         if pos and pos[0] == "wait-for-device":
             return "adb wait-for-device"
     if base in ("python", "python3") or base.startswith("python3."):
-        for i, a in enumerate(args):
-            if a == "-m" and i + 1 < len(args) and args[i + 1] in ("unittest", "pytest"):
-                return f"{base} -m {args[i + 1]}"
-            if a == "-c":
+        i = 0
+        while i < len(args):
+            a = args[i]
+            if a == "--":
+                if i + 1 < len(args) and PY_TEST_FILE_RE.search(args[i + 1]):
+                    return f"{base} {os.path.basename(args[i + 1])}"
                 break
-            if not a.startswith("-") and PY_TEST_FILE_RE.search(a):
+            if a == "-m" and i + 1 < len(args):
+                if args[i + 1] in ("unittest", "pytest"):
+                    return f"{base} -m {args[i + 1]}"
+                break
+            if a.startswith("-m") and len(a) > 2:
+                if a[2:] in ("unittest", "pytest"):
+                    return f"{base} -m {a[2:]}"
+                break
+            if a == "-c" or (a.startswith("-") and not a.startswith("--") and "c" in a[1:]):
+                break
+            if a in ("-W", "-X", "--check-hash-based-pycs") and i + 1 < len(args):
+                i += 2
+                continue
+            if a.startswith("-"):
+                i += 1
+                continue
+            if PY_TEST_FILE_RE.search(a):
                 return f"{base} {os.path.basename(a)}"
+            break
     if base == "npm":
         sub_args = parse_npm_positionals(args)
         if sub_args and sub_args[0] in ("test", "t"):
@@ -581,11 +864,9 @@ def is_timeout_required_cmd(tokens: List[str]) -> Optional[str]:
     if base == "node" and "--test" in args:
         return "node --test"
     if base in SHELL_CMDS:
-        for a in args:
-            if not a.startswith("-") and SH_TEST_FILE_RE.search(a):
-                return f"{base} {os.path.basename(a)}"
-            if a.startswith("-") and not a.startswith("--") and "c" in a[1:]:
-                break
+        script_arg = _extract_shell_script_arg(args)
+        if script_arg and SH_TEST_FILE_RE.search(script_arg):
+            return f"{base} {os.path.basename(script_arg)}"
     if base in ("gradlew", "gradle"):
         for a in args:
             if not a.startswith("-") and ("Test" in a or a == "test" or a.endswith(":test")):
@@ -599,12 +880,21 @@ def is_timeout_required_cmd(tokens: List[str]) -> Optional[str]:
     return None
 
 
-def _is_safe_redir_target(target: str) -> bool:
+def _is_safe_redir_target(target: str, eff_cwd: Path) -> bool:
     if not target:
         return True
-    for pref in SAFE_REDIR_PREFIXES:
-        if target.startswith(pref) or f"/{pref}" in target:
-            return True
+    if target.startswith("/dev/"):
+        return os.path.normpath(target).startswith("/dev/")
+    try:
+        p = Path(os.path.expanduser(target))
+        resolved = (p if p.is_absolute() else (eff_cwd / p)).resolve()
+    except OSError:
+        return False
+    r_str = str(resolved)
+    if r_str.startswith(("/dev/", "/tmp/", "/private/tmp/")):
+        return True
+    if "/.reference/reports/" in r_str or r_str.endswith("/.reference/reports"):
+        return True
     return False
 
 
@@ -618,22 +908,52 @@ def _has_short_flag(args: List[str], flag_char: str) -> bool:
 
 
 def evaluate_segments(
-    segments: List[Segment], start_cwd: Path, inherited_timeout: bool = False
+    segments: List[Segment],
+    start_cwd: Path,
+    inherited_timeout: bool = False,
+    depth: int = 0,
+    initial_env: Optional[dict[str, str]] = None,
 ) -> Optional[Tuple[str, str]]:
+    if depth > MAX_EVAL_DEPTH:
+        return None
     eff_cwd = start_cwd
-    cwd_stack: List[Path] = []
+    env_vars: dict[str, str] = dict(initial_env) if initial_env else {}
+    cwd_stack: List[Tuple[Path, dict[str, str]]] = []
     force_ask_hit: Optional[str] = None
 
     for seg in segments:
         for _ in range(seg.subshell_open):
-            cwd_stack.append(eff_cwd)
+            cwd_stack.append((eff_cwd, env_vars.copy()))
 
         tokens, seg_timeout = unwrap_command(seg.tokens)
         has_timeout = inherited_timeout or seg_timeout
 
+        if not tokens and seg.tokens:
+            for raw_tok in seg.tokens:
+                if re.match(r"^[A-Za-z_]\w*=", raw_tok):
+                    k, v = raw_tok.split("=", 1)
+                    env_vars[k] = _expand_shell_vars(v, env_vars)
+
+        for sub_cmd in seg.substs:
+            sub_segs, sub_ok = tokenize_shell(sub_cmd)
+            if not sub_ok:
+                fb = fallback_raw_check(sub_cmd)
+                if fb:
+                    if fb[0] == "deny":
+                        return fb
+                    force_ask_hit = force_ask_hit or fb[1]
+            else:
+                res = evaluate_segments(
+                    sub_segs, eff_cwd, inherited_timeout=has_timeout, depth=depth + 1, initial_env=env_vars
+                )
+                if res:
+                    if res[0] == "deny":
+                        return res
+                    force_ask_hit = force_ask_hit or res[1]
+
         if not tokens and seg.redirs:
             for op, target in seg.redirs:
-                if op.startswith((">", "1>", "&>")) and not _is_safe_redir_target(target):
+                if op.startswith((">", "1>", "&>")) and not _is_safe_redir_target(target, eff_cwd):
                     return (
                         "deny",
                         f"Blocked standalone shell file truncation (`{op} {target}`); use native `write_file` / `edit_file` instead.",
@@ -644,9 +964,16 @@ def evaluate_segments(
             args = tokens[1:]
 
             if cmd == "cd":
-                dest = next((a for a in args if not a.startswith("-")), os.path.expanduser("~"))
-                p = Path(os.path.expanduser(dest))
-                eff_cwd = (p if p.is_absolute() else (eff_cwd / p)).resolve()
+                dest_raw = next((a for a in args if not a.startswith("-")), os.path.expanduser("~"))
+                dest = _expand_shell_vars(dest_raw, env_vars)
+                if "$" not in dest:
+                    p = Path(os.path.expanduser(dest))
+                    eff_cwd = (p if p.is_absolute() else (eff_cwd / p)).resolve()
+            elif cmd == "export":
+                for a in args:
+                    if re.match(r"^[A-Za-z_]\w*=", a):
+                        k, v = a.split("=", 1)
+                        env_vars[k] = _expand_shell_vars(v, env_vars)
             else:
                 if cmd in SHELL_CMDS:
                     inner_script = find_shell_c_script(args)
@@ -659,7 +986,9 @@ def evaluate_segments(
                                     return fb
                                 force_ask_hit = force_ask_hit or fb[1]
                         else:
-                            res = evaluate_segments(inner_segs, eff_cwd, inherited_timeout=has_timeout)
+                            res = evaluate_segments(
+                                inner_segs, eff_cwd, inherited_timeout=has_timeout, depth=depth + 1, initial_env=env_vars
+                            )
                             if res:
                                 if res[0] == "deny":
                                     return res
@@ -678,8 +1007,11 @@ def evaluate_segments(
                 # Block reading/exfiltrating secrets/keystores
                 if cmd in ("cat", "head", "tail", "less", "more", "base64", "xxd", "hexdump", "strings", "curl"):
                     for a in args:
-                        if not a.startswith("-") and SECRET_FILE_RE.search(a):
+                        if _arg_targets_secret(cmd, a):
                             return ("deny", f"Blocked reading/exfiltrating sensitive credential or keybox file: {a}")
+                    for op, target in seg.redirs:
+                        if op in ("<", "0<", "<>") and SECRET_FILE_RE.search(target):
+                            return ("deny", f"Blocked reading/exfiltrating sensitive credential or keybox file: {target}")
 
                 # Block catastrophic rm -rf
                 if cmd == "rm":
@@ -715,6 +1047,8 @@ def evaluate_segments(
                             return ("deny", f"Blocked direct raw block-device write via `dd {a}` on host.")
                 elif cmd == "eos-pack.sh" and any(a in ("--upload", "--testers") for a in args):
                     force_ask_hit = force_ask_hit or "`eos-pack.sh --upload/--testers` publishes artifacts; requires Daryl's explicit go."
+                elif cmd == "expressiveos-pack" and any(a in ("release", "testers") for a in args):
+                    force_ask_hit = force_ask_hit or "`expressiveos-pack release/testers` publishes artifacts; requires Daryl's explicit go."
                 elif cmd == "eos-ota.sh" and "--upload" in args:
                     force_ask_hit = force_ask_hit or "`eos-ota.sh --upload` uploads live OTA artifacts; requires Daryl's explicit go."
                 elif cmd in ("server-cleanup", "server-cleanup.sh"):
@@ -722,11 +1056,14 @@ def evaluate_segments(
                 elif cmd == "eos-keys-move.sh" and "move" in args:
                     force_ask_hit = force_ask_hit or "`eos-keys-move.sh move` relocates signing keys; requires Daryl's explicit go."
                 elif cmd in SHELL_CMDS and args:
-                    script_arg = next((os.path.basename(a) for a in args if not a.startswith("-")), "")
+                    raw_script = _extract_shell_script_arg(args)
+                    script_arg = os.path.basename(raw_script) if raw_script else ""
                     if script_arg == "eos-pack.sh" and any(a in ("--upload", "--testers") for a in args):
                         force_ask_hit = force_ask_hit or "`eos-pack.sh --upload/--testers` requires Daryl's explicit go."
                     elif script_arg == "eos-ota.sh" and "--upload" in args:
                         force_ask_hit = force_ask_hit or "`eos-ota.sh --upload` requires Daryl's explicit go."
+                    elif script_arg in ("server-cleanup", "server-cleanup.sh"):
+                        force_ask_hit = force_ask_hit or "`server-cleanup` deletes server build artifacts; requires Daryl's explicit go."
                     elif script_arg == "eos-keys-move.sh" and "move" in args:
                         force_ask_hit = force_ask_hit or "`eos-keys-move.sh move` requires Daryl's explicit go."
 
@@ -755,13 +1092,13 @@ def evaluate_segments(
                     if len(gh_pos) >= 2 and gh_pos[0] == "pr" and gh_pos[1] == "merge":
                         force_ask_hit = force_ask_hit or "`gh pr merge` requires explicit user confirmation (never auto-merge PRs)."
                     elif len(gh_pos) >= 2 and gh_pos[0] == "pr" and gh_pos[1] == "create":
-                        if "--draft" not in args and not _has_short_flag(args, "d"):
+                        if not _has_flag_skipping_vals(args, "--draft", "d", GH_PR_CREATE_VAL_FLAGS):
                             force_ask_hit = force_ask_hit or "`gh pr create` without `--draft` opens a ready-for-review PR; pass `--draft` first or confirm."
 
                 # Git worktree, secret-staging, and protected-branch guards
                 if cmd == "git":
-                    git_target, sub, sub_args = parse_git_invocation(tokens, eff_cwd)
-                    toplevel = resolve_git_toplevel(git_target)
+                    git_target, sub, sub_args = parse_git_invocation(tokens, eff_cwd, env_vars)
+                    toplevel = resolve_git_toplevel(git_target) if git_target is not None else None
                     is_pinned = toplevel == PINNED_ROOT
 
                     if sub in ("add", "commit") and any(SECRET_FILE_RE.search(a) for a in sub_args):
@@ -782,19 +1119,22 @@ def evaluate_segments(
                         force_ask_hit = force_ask_hit or "`git clean -f` permanently deletes untracked files; requires explicit confirmation."
                     if sub == "push":
                         pos_args = parse_positionals(sub_args, GIT_PUSH_VAL_FLAGS)
+                        refspecs = pos_args[1:]
                         is_force = (
                             _has_short_flag(sub_args, "f")
                             or "--force" in sub_args
                             or any(a.startswith("--force-with-lease") for a in sub_args)
-                            or any(a.startswith("+") for a in pos_args[1:])
+                            or any(a.startswith("+") for a in refspecs)
                         )
-                        targets_protected = any(PROTECTED_BRANCH_RE.search(a) for a in pos_args[1:]) or (
+                        targets_protected = any(PROTECTED_BRANCH_RE.search(a) for a in refspecs) or (
                             len(pos_args) == 1 and PROTECTED_BRANCH_RE.search(pos_args[0]) is not None
                         )
-                        if not targets_protected and len(pos_args) <= 1:
-                            head_ref = read_git_head_ref(toplevel)
-                            if head_ref in PROTECTED_HEAD_REFS:
-                                targets_protected = True
+                        if not targets_protected:
+                            pushes_head = len(pos_args) <= 1 or any(a in ("HEAD", "+HEAD") for a in refspecs)
+                            if pushes_head:
+                                head_ref = read_git_head_ref(toplevel)
+                                if head_ref in PROTECTED_HEAD_REFS:
+                                    targets_protected = True
                         if is_force and targets_protected:
                             return ("deny", "Blocked force-push to protected branch (`main` / `expressiveos-2.0`).")
                         if targets_protected:
@@ -816,7 +1156,7 @@ def evaluate_segments(
                 if cmd not in ("ssh", "adb"):
                     if cmd == "sed" and (_has_short_flag(args, "i") or any(a.startswith("--in-place") for a in args)):
                         return ("deny", "Blocked in-place `sed -i` file mutation; use native `edit_file` instead.")
-                    if cmd == "perl" and (_has_short_flag(args, "i") or any(a.startswith("-i") for a in args)):
+                    if cmd == "perl" and _perl_has_inplace(args):
                         return ("deny", "Blocked in-place `perl -i` file mutation; use native `edit_file` instead.")
                     if cmd in ("awk", "gawk") and "-i" in args:
                         i_idx = args.index("-i")
@@ -824,14 +1164,14 @@ def evaluate_segments(
                             return ("deny", "Blocked in-place `awk -i inplace` file mutation; use native `edit_file` instead.")
                     if cmd in ("cat", "echo", "printf", ":") and seg.redirs:
                         for op, target in seg.redirs:
-                            if op.startswith((">", "1>", "&>")) and not _is_safe_redir_target(target):
+                            if op.startswith((">", "1>", "&>")) and not _is_safe_redir_target(target, eff_cwd):
                                 return (
                                     "deny",
                                     f"Blocked raw shell file overwrite (`{cmd} {op} {target}`); use native `write_file` / `edit_file` instead.",
                                 )
                     if cmd == "tee":
                         for target in (a for a in args if not a.startswith("-")):
-                            if not _is_safe_redir_target(target):
+                            if not _is_safe_redir_target(target, eff_cwd):
                                 return (
                                     "deny",
                                     f"Blocked raw shell file overwrite (`tee {target}`); use native `write_file` / `edit_file` instead.",
@@ -839,7 +1179,7 @@ def evaluate_segments(
 
         for _ in range(seg.subshell_close):
             if cwd_stack:
-                eff_cwd = cwd_stack.pop()
+                eff_cwd, env_vars = cwd_stack.pop()
 
     if force_ask_hit:
         return ("force_ask", force_ask_hit)

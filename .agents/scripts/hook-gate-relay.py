@@ -72,13 +72,16 @@ def handle_stop(data: dict) -> dict:
     if not st_path.is_file():
         return {"decision": "stop"}
 
-    verify_file = load_verifier()
     remaining: list[str] = []
     with open(lk_path, "w") as lf:
         fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
         try:
             state = json.loads(st_path.read_text(encoding="utf-8"))
             files = state.get("files") or {}
+            if not files:
+                st_path.unlink(missing_ok=True)
+                return {"decision": "stop"}
+            verify_file = load_verifier()
             for fpath in sorted(list(files.keys())):
                 status, detail = verify_file(Path(fpath))
                 if status == "fail":
