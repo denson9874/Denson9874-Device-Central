@@ -42,7 +42,7 @@ tip() { git --git-dir="$1" rev-parse "refs/heads/$2"; }
 LB=lineage-24.0
 # LineageOS's repos
 mkrepo "$T/gh/LineageOS/android_frameworks_base.git" $LB "core/Power.java=$(printf 'class Power {\n  int a = 1;\n  int b = 2;\n  int c = 3;\n}')" "README=fb"
-mkrepo "$T/gh/LineageOS/android_vendor_lineage.git" $LB "release/flag_values/cp2a/RELEASE_PLATFORM_SECURITY_PATCH.textproto=value: \"2026-10-01\"" "config/x.mk=x"
+mkrepo "$T/gh/LineageOS/android_vendor_lineage.git" $LB "release/flag_values/cp4a/RELEASE_PLATFORM_SECURITY_PATCH.textproto=value: \"2026-10-01\"" "config/x.mk=x"
 mkrepo "$T/gh/LineageOS/android_packages_apps_Settings.git" $LB "S.java=settings"
 mkrepo "$T/gh/LineageOS/android_development.git" $LB "dev.txt=dev"
 mkrepo "$T/gh/LineageOS/android_external_foo.git" $LB "foo.c=foo"
@@ -219,7 +219,7 @@ commit "$T/gh/LineageOS/android_frameworks_base.git" $LB "Power: LineageOS's b" 
     "core/Power.java=$(printf 'class Power {\n  int a = 1;\n  int b = 200; // LineageOS\n  int c = 3;\n}')" >/dev/null
 commit "$T/gh/LineageOS/android_frameworks_base.git" $LB "README: more" "README=fb2" >/dev/null
 commit "$T/gh/LineageOS/android_vendor_lineage.git" $LB "release: Bump Security String to 2026-11-01" \
-    "release/flag_values/cp2a/RELEASE_PLATFORM_SECURITY_PATCH.textproto=value: \"2026-11-01\"" >/dev/null
+    "release/flag_values/cp4a/RELEASE_PLATFORM_SECURITY_PATCH.textproto=value: \"2026-11-01\"" >/dev/null
 commit "$T/gh/LineageOS/android_development.git" $LB "dev 2" "dev.txt=dev2" >/dev/null
 commit "$T/gh/LineageOS/android_development.git" $LB "dev 3" "dev.txt=dev3" >/dev/null
 commit "$T/gh/LineageOS/android_prebuilts_x.git" $LB "x 2" "x.bin=x2" >/dev/null

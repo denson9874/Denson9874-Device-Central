@@ -200,7 +200,7 @@ class MockASBWorld:
         self.ve_head = commit_files(
             ve_w,
             {
-                "release/flag_values/cp2a/RELEASE_PLATFORM_SECURITY_PATCH.textproto": (
+                "release/flag_values/cp4a/RELEASE_PLATFORM_SECURITY_PATCH.textproto": (
                     'name: "RELEASE_PLATFORM_SECURITY_PATCH"\n'
                     "value: {\n"
                     '  string_value: "2026-06-05"\n'
@@ -258,7 +258,7 @@ class MockASBWorld:
                 "default.xml": make_eos_manifest(eos_projects, self.eos_org_url, self.aosp_base_url),
                 "last-update.conf": (
                     "UPDATE=2026-06\n"
-                    "AOSP_BASE_TAG=android-17.0.0_r1\n"
+                    "AOSP_BASE_TAG=android-17.0.0_r2\n"
                     "AOSP_SEC_TAG=android-security-17.0.0_r1\n"
                     "SPL=2026-06-05\n"
                 ),
@@ -351,14 +351,14 @@ class TestUpdateAosp(unittest.TestCase):
         self.assertIn("packages/apps/Settings", plan["updates"])
         self.assertIn("packages/modules/Bluetooth", plan["updates"])
 
-        spl_file = Path(plan["updates"]["vendor/expressiveos"]["scratch_dir"]) / (
-            "release/flag_values/cp2a/RELEASE_PLATFORM_SECURITY_PATCH.textproto"
-        )
+        ve_scratch = Path(plan["updates"]["vendor/expressiveos"]["scratch_dir"])
+        spl_file = ve_scratch / "release/flag_values/cp4a/RELEASE_PLATFORM_SECURITY_PATCH.textproto"
         self.assertIn('string_value: "2026-07-05"', spl_file.read_text(encoding="utf-8"))
+        self.assertFalse((ve_scratch / "release/flag_values/cp2a/RELEASE_PLATFORM_SECURITY_PATCH.textproto").exists())
 
         # Lint generated manifest + SPL file must pass, and last-update.conf must preserve AOSP_BASE_TAG
         last_upd_txt = (plan_dir / "last-update.conf").read_text(encoding="utf-8")
-        self.assertIn("AOSP_BASE_TAG=android-17.0.0_r1", last_upd_txt)
+        self.assertIn("AOSP_BASE_TAG=android-17.0.0_r2", last_upd_txt)
         lint_res = self.run_cli("lint", str(plan_dir / "default.xml"), "--spl-file", str(spl_file))
         self.assertEqual(lint_res.returncode, 0, lint_res.stdout + lint_res.stderr)
         self.assertIn("MANIFEST_LINT=OK", lint_res.stdout)
@@ -596,11 +596,11 @@ sys.exit(1)
         self.assertNotEqual(res_bad_ref.returncode, 0)
         self.assertIn("MANIFEST_LINT=FAIL", res_bad_ref.stdout)
 
-        # QPR tag notice when a new android-17.0.0_r2 tag appears beyond AOSP_BASE_TAG
-        run(["git", "--git-dir", str(self.world.aosp_manifest_bare), "tag", "android-17.0.0_r2", "refs/tags/android-security-17.0.0_r2"])
+        # QPR tag notice when a new android-17.0.0_r3 tag appears beyond AOSP_BASE_TAG
+        run(["git", "--git-dir", str(self.world.aosp_manifest_bare), "tag", "android-17.0.0_r3", "refs/tags/android-security-17.0.0_r2"])
         res_qpr = self.run_cli("check", *self.world.common_args())
         self.assertEqual(res_qpr.returncode, 0, res_qpr.stderr)
-        self.assertIn("NOTE: new AOSP release tag(s) beyond AOSP_BASE_TAG (android-17.0.0_r1): android-17.0.0_r2", res_qpr.stdout)
+        self.assertIn("NOTE: new AOSP release tag(s) beyond AOSP_BASE_TAG (android-17.0.0_r2): android-17.0.0_r3", res_qpr.stdout)
 
     def test_token_subcommand_and_update_sh_wrapper(self):
         # Empty token fails fast via update.sh token (matching kodiak-build.yml expressiveos-update)
@@ -682,17 +682,17 @@ sys.exit(1)
             srv.server_close()
 
     def test_shallow_local_dir_and_deterministic_replan_after_partial_push(self):
-        # Add a clone-depth="1" AOSP repo whose base_rev on android-17.0.0_r1 is 2 commits
+        # Add a clone-depth="1" AOSP repo whose base_rev on android-17.0.0_r2 is 2 commits
         # ahead of the merge-base with the diverged android-security-17.0.0_r* branch.
         wv_aosp_bare = init_bare(self.world.aosp_dir / "platform" / "external" / "chromium-webview")
         wv_w = self.world.scratch / "wv"
         wv_w.mkdir()
         run(["git", "init", "-b", "main"], cwd=wv_w)
         commit_files(wv_w, {"wv.txt": "v0\n"}, "wv base")
-        run(["git", "checkout", "-b", "r1-branch"], cwd=wv_w)
-        commit_files(wv_w, {"r1_a.txt": "a\n"}, "r1 commit 1")
-        wv_base = commit_files(wv_w, {"r1_b.txt": "b\n"}, "r1 commit 2")
-        run(["git", "push", str(wv_aosp_bare), "HEAD:refs/tags/android-17.0.0_r1"], cwd=wv_w)
+        run(["git", "checkout", "-b", "r2-branch"], cwd=wv_w)
+        commit_files(wv_w, {"r2_a.txt": "a\n"}, "r2 commit 1")
+        wv_base = commit_files(wv_w, {"r2_b.txt": "b\n"}, "r2 commit 2")
+        run(["git", "push", str(wv_aosp_bare), "HEAD:refs/tags/android-17.0.0_r2"], cwd=wv_w)
 
         run(["git", "checkout", "-b", "sec-branch", "main"], cwd=wv_w)
         wv_sec1 = commit_files(wv_w, {"sec1.txt": "s1\n"}, "sec r1")

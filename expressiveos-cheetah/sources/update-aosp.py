@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """ExpressiveOS 2.0 pure-AOSP monthly Android Security Bulletin (ASB) updater.
 
-Replaces LineageOS-tracking update.py for EOS 2.0 (Path A, pure AOSP android-17.0.0_r1 base).
-Because Google's monthly android-security-17.0.0_r* branch diverged from android-17.0.0_r1
-around April 2026, this tool NEVER switches <default revision> to the security tag. Instead:
+Replaces LineageOS-tracking update.py for EOS 2.0 (Path A, pure AOSP android-17.0.0_r2 / cp4a base).
+Because Google's monthly android-security-17.0.0_r* branch diverged from android-17.0.0_r*
+release tags (starting with r1 in April 2026), this tool NEVER switches <default revision> to the security tag. Instead:
 
   check              Query AOSP platform/manifest tags (android-security-17.0.0_r* and
                      android-17.0.0_r*), diff AOSP_SEC_TAG..TARGET_SEC_TAG (--no-merges)
@@ -62,7 +62,7 @@ DEFAULT_EOS_ASB_ORG = "ExpressiveOS-ASB"
 DEFAULT_EOS_DEVICES_ORG = "ExpressiveOS-Devices"
 DEFAULT_EOS_BRANCH = "expressiveos-2.0"
 DEFAULT_EOS_MANIFEST_URL = "https://github.com/ExpressiveOS/manifest"
-SPL_REL_PATH = "release/flag_values/cp2a/RELEASE_PLATFORM_SECURITY_PATCH.textproto"
+SPL_REL_PATH = "release/flag_values/cp4a/RELEASE_PLATFORM_SECURITY_PATCH.textproto"
 
 EOS_REMOTES = {"expressiveos", "expressiveos-asb", "expressiveos-devices"}
 DEFAULT_EOS_REMOTE_ORGS = {

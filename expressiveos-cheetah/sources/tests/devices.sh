@@ -284,7 +284,7 @@ want "a traceback" '! has "$out$out2" "Traceback"'
 verdict "c5. an eos.conf key missing: dry run and plan stop with their status line" "$out$out2"
 cp "$WD/eos.conf" "$kit/eos.conf"
 # shellcheck disable=SC2016
-sed -i 's/^EOS_LUNCH=.*/EOS_LUNCH=${EOS_LUNCH_OVERRIDE:-lineage_cheetah-cp2a-user}/' "$kit/eos.conf"
+sed -i 's/^EOS_LUNCH=.*/EOS_LUNCH=${EOS_LUNCH_OVERRIDE:-lineage_cheetah-cp4a-user}/' "$kit/eos.conf"
 out=$(check 2>&1); rc=$?
 want "check rc $rc / not stopped on EOS_LUNCH" '[[ $rc != 0 ]] && has "$out" "UPDATE_CHECK=FAILED (stopped: eos.conf'"'"'s EOS_LUNCH is"'
 want "not 'a plain value'" 'has "$out" "so it has to be a plain value"'

@@ -71,14 +71,20 @@ class TestEosOrgOrganize(unittest.TestCase):
                 self.assertNotIn("Evolution X 17", spec["description"], f"stale branding on {name}")
 
         self.assertEqual(counts, {
-            "ExpressiveOS": 60,
-            "ExpressiveOS-ASB": 34,
+            "ExpressiveOS": 62,
+            "ExpressiveOS-ASB": 32,
             "ExpressiveOS-Devices": 15,
             "ExpressiveOS-Legacy": 18,
         })
         # Git LFS backing store must remain in ExpressiveOS because .lfsconfig hardcodes ExpressiveOS/blobs
         self.assertEqual(cat["blobs"]["target_org"], "ExpressiveOS")
         self.assertEqual(cat["manifest"]["target_org"], "ExpressiveOS")
+        self.assertIn("android-17.0.0_r2", cat["manifest"]["description"])
+        # Custom-commit forks promoted from ExpressiveOS-ASB to core ExpressiveOS
+        for core_repo in ("hardware_st_nfc", "system_netd"):
+            self.assertEqual(cat[core_repo]["target_org"], "ExpressiveOS")
+            self.assertEqual(cat[core_repo]["bucket"], "eos-core")
+            self.assertIn("eos-core", cat[core_repo]["topics"])
 
     def test_render_profile_pre_and_post_transfer(self):
         # Pre-transfer live view: all 127 repos currently in ExpressiveOS
@@ -94,7 +100,7 @@ class TestEosOrgOrganize(unittest.TestCase):
         }
         pre_md = self.mod.render_profile_readme("ExpressiveOS", live_repos=fake_live, target_view=False)
         self.assertIn("(127 total)", pre_md)
-        self.assertIn("Upstream AOSP Security Bulletin (ASB) Forks (34)", pre_md)
+        self.assertIn("Upstream AOSP Security Bulletin (ASB) Forks (32)", pre_md)
         self.assertIn("Archived / Legacy EOS 1.x (18)", pre_md)
         self.assertIn("https://github.com/ExpressiveOS/frameworks_base", pre_md)
 
@@ -103,8 +109,9 @@ class TestEosOrgOrganize(unittest.TestCase):
         post_asb = self.mod.render_profile_readme("ExpressiveOS-ASB", target_view=True)
         post_dev = self.mod.render_profile_readme("ExpressiveOS-Devices", target_view=True)
         post_leg = self.mod.render_profile_readme("ExpressiveOS-Legacy", target_view=True)
-        self.assertIn("(60 total)", post_main)
-        self.assertIn("(34 total)", post_asb)
+        self.assertIn("(62 total)", post_main)
+        self.assertIn("android-17.0.0_r2", post_main)
+        self.assertIn("(32 total)", post_asb)
         self.assertIn("(15 total)", post_dev)
         self.assertIn("(18 total)", post_leg)
 
@@ -117,9 +124,11 @@ class TestEosOrgOrganize(unittest.TestCase):
             "<manifest>\n"
             '  <remote name="aosp" fetch="https://android.googlesource.com" />\n'
             '  <remote name="expressiveos" fetch="https://github.com/ExpressiveOS" revision="expressiveos-2.0" />\n'
-            '  <default revision="refs/tags/android-17.0.0_r1" remote="aosp" sync-j="4" />\n'
+            '  <default revision="refs/tags/android-17.0.0_r2" remote="aosp" sync-j="4" />\n'
             f'  <project path="frameworks/base" name="frameworks_base" remote="expressiveos" revision="{sha}" />\n'
             f'  <project path="external/libpng" name="external_libpng" remote="expressiveos" revision="{sha}" />\n'
+            f'  <project path="hardware/st/nfc" name="hardware_st_nfc" remote="expressiveos-asb" revision="{sha}" />\n'
+            f'  <project path="system/netd" name="system_netd" remote="expressiveos-asb" revision="{sha}" />\n'
             f'  <project path="device/google/kodiak" name="device_google_kodiak" remote="expressiveos" revision="{sha}" />\n'
             f'  <project path="vendor/google/husky" name="vendor_google_husky" remote="expressiveos" revision="{sha}" />\n'
             f'  <project path="external/zlib" name="platform/external/zlib" remote="aosp" revision="{sha}" />\n'
@@ -139,6 +148,8 @@ class TestEosOrgOrganize(unittest.TestCase):
         projs = {p.get("name"): p.get("remote") for p in root.findall("project")}
         self.assertEqual(projs["frameworks_base"], "expressiveos")
         self.assertEqual(projs["external_libpng"], "expressiveos-asb")
+        self.assertEqual(projs["hardware_st_nfc"], "expressiveos")
+        self.assertEqual(projs["system_netd"], "expressiveos")
         self.assertEqual(projs["device_google_kodiak"], "expressiveos-devices")
         self.assertEqual(projs["vendor_google_husky"], "expressiveos-devices")
         self.assertEqual(projs["platform/external/zlib"], "aosp")
@@ -257,6 +268,20 @@ sys.exit(1)
         self.assertIn("OTA", final_st["repos"]["ExpressiveOS-Legacy"])
         # Legacy repo must have been unarchived for transfer and re-archived at destination
         self.assertTrue(final_st["repos"]["ExpressiveOS-Legacy"]["OTA"]["archived"])
+
+        # Reclassified core repos currently in ExpressiveOS-ASB must transfer back to ExpressiveOS
+        final_st["repos"]["ExpressiveOS-ASB"]["hardware_st_nfc"] = {"archived": False, "description": "", "topics": []}
+        final_st["repos"]["ExpressiveOS-ASB"]["system_netd"] = {"archived": False, "description": "", "topics": []}
+        state_file.write_text(json.dumps(final_st), encoding="utf-8")
+
+        res_back = self.run_cli("transfer", "--apply", "--skip-profile-refresh", env=gh_env)
+        self.assertEqual(res_back.returncode, 0, res_back.stdout + res_back.stderr)
+        self.assertIn("TRANSFER=OK (transferred=2)", res_back.stdout)
+        back_st = json.loads(state_file.read_text(encoding="utf-8"))
+        self.assertIn("hardware_st_nfc", back_st["repos"]["ExpressiveOS"])
+        self.assertIn("system_netd", back_st["repos"]["ExpressiveOS"])
+        self.assertNotIn("hardware_st_nfc", back_st["repos"]["ExpressiveOS-ASB"])
+        self.assertNotIn("system_netd", back_st["repos"]["ExpressiveOS-ASB"])
 
 
 if __name__ == "__main__":

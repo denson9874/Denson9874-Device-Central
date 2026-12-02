@@ -146,10 +146,10 @@ def _legacy(fn, desc):
 # Canonical 127-repository catalog for ExpressiveOS.
 REPO_CATALOG = {
     # -------------------------------------------------------------------------
-    # ExpressiveOS (Core ROM — 60 repos)
+    # ExpressiveOS (Core ROM — 62 repos)
     # -------------------------------------------------------------------------
     # Manifest & Infrastructure (2)
-    "manifest": _core("infra", "ExpressiveOS repo manifest (expressiveos-2.0 pure AOSP android-17.0.0_r1 + ASB pins)", track="eos-infra"),
+    "manifest": _core("infra", "ExpressiveOS repo manifest (expressiveos-2.0 pure AOSP android-17.0.0_r2 + ASB pins)", track="eos-infra"),
     "blobs": _core("infra", "Git LFS object store for ExpressiveOS vendor_gms, vendor_google_cheetah, and vendor_google_husky", track="eos-infra"),
 
     # Core Runtime & Build System (5)
@@ -167,15 +167,17 @@ REPO_CATALOG = {
     "frameworks_native": _core("frameworks", "Native Android framework services (SurfaceFlinger, InputFlinger, Binder) for ExpressiveOS 2.0"),
     "frameworks_opt_telephony": _core("frameworks", "Android telephony framework (frameworks/opt/telephony) for ExpressiveOS 2.0"),
 
-    # System (4)
+    # System (5)
     "system_core": _core("system", "Android init, libcutils, adb/fastboot core utilities (system/core) for ExpressiveOS 2.0"),
     "system_fs_fs_mgr": _core("system", "Filesystem mount and dynamic partition manager (system/fs/fs_mgr) for ExpressiveOS 2.0"),
+    "system_netd": _core("system", "Android network daemon (system/netd) with CalyxOS per-app firewall hooks for ExpressiveOS 2.0"),
     "system_sepolicy": _core("system", "Platform SELinux policies (system/sepolicy) for ExpressiveOS 2.0"),
     "system_update_engine": _core("system", "A/B seamless OTA update engine (system/update_engine) with performance mode"),
 
-    # Hardware (2)
+    # Hardware (3)
     "hardware_expressiveos_interfaces": _core("hardware", "ExpressiveOS vendor AIDL HAL interfaces (health, powershare, touch)"),
     "hardware_interfaces": _core("hardware", "AOSP HAL interface definitions (hardware/interfaces) for ExpressiveOS 2.0"),
+    "hardware_st_nfc": _core("hardware", "ST Microelectronics NFC HAL (hardware/st/nfc) with ExpressiveOS 2.0 compatibility patches"),
 
     # Apps (16)
     "packages_apps_AppLocker": _core("apps", "Per-app biometric AppLocker app for ExpressiveOS 2.0"),
@@ -231,7 +233,7 @@ REPO_CATALOG = {
     "vendor_themes": _core("vendor", "ExpressiveOS 2.0 theme catalog manifests and style overlays"),
 
     # -------------------------------------------------------------------------
-    # ExpressiveOS-ASB (Pure AOSP Monthly Security-Patch Forks — 34 repos)
+    # ExpressiveOS-ASB (Pure AOSP Monthly Security-Patch Forks — 32 repos)
     # -------------------------------------------------------------------------
     "external_aac": _asb("external", "external/aac"),
     "external_avb": _asb("external", "external/avb"),
@@ -248,7 +250,6 @@ REPO_CATALOG = {
     "external_wpa_supplicant_8": _asb("external", "external/wpa_supplicant_8"),
     "hardware_nxp_nfc": _asb("hardware", "hardware/nxp/nfc"),
     "hardware_nxp_secure_element": _asb("hardware", "hardware/nxp/secure_element"),
-    "hardware_st_nfc": _asb("hardware", "hardware/st/nfc"),
     "packages_apps_Contacts": _asb("apps", "packages/apps/Contacts"),
     "packages_apps_ContactsPicker": _asb("apps", "packages/apps/ContactsPicker"),
     "packages_modules_IntentResolver": _asb("modules", "packages/modules/IntentResolver"),
@@ -265,7 +266,6 @@ REPO_CATALOG = {
     "system_gsid": _asb("system", "system/gsid"),
     "system_libfmq": _asb("system", "system/libfmq"),
     "system_libufdt": _asb("system", "system/libufdt"),
-    "system_netd": _asb("system", "system/netd"),
     "trusty_user_base": _asb("core-build", "trusty/user/base"),
 
     # -------------------------------------------------------------------------
@@ -557,7 +557,7 @@ def render_profile_readme(org, live_repos=None, target_view=False):
         lines += [
             "## Quick Links",
             "",
-            "- **ROM Manifest (`expressiveos-2.0`, AOSP `android-17.0.0_r1` + monthly ASB):** [`ExpressiveOS/manifest`](https://github.com/ExpressiveOS/manifest)",
+            "- **ROM Manifest (`expressiveos-2.0`, AOSP `android-17.0.0_r2` + monthly ASB):** [`ExpressiveOS/manifest`](https://github.com/ExpressiveOS/manifest)",
             "- **Build Kit, Release Tools & Web Flasher:** [`denson9874/Denson9874-Device-Central`](https://github.com/denson9874/Denson9874-Device-Central)",
             "- **Expressive Launcher:** [`denson9874/ExpressiveLauncher`](https://github.com/denson9874/ExpressiveLauncher)",
             "- **Live OTA Feed:** [`denson9874/expressiveos_ota`](https://github.com/denson9874/expressiveos_ota)",
@@ -764,7 +764,7 @@ def wait_for_transfer(target_org, repo, timeout_secs=60):
 
 def cmd_transfer(args):
     target_filter = set(args.orgs.split(",")) if args.orgs else {
-        "ExpressiveOS-ASB", "ExpressiveOS-Devices", "ExpressiveOS-Legacy"
+        "ExpressiveOS", "ExpressiveOS-ASB", "ExpressiveOS-Devices", "ExpressiveOS-Legacy"
     }
     unknown = target_filter - set(ORGS)
     if unknown:
@@ -834,7 +834,7 @@ def rewrite_manifest_xml(in_path, out_path, branch="expressiveos-2.0", remotes_t
     Preserves all 40-hex commit SHAs, paths, linkfiles, copyfiles, and annotations verbatim.
     Returns dict of counts per remote.
     """
-    split_orgs = set(remotes_to_split or ("ExpressiveOS-ASB", "ExpressiveOS-Devices"))
+    split_orgs = set(remotes_to_split or ("ExpressiveOS", "ExpressiveOS-ASB", "ExpressiveOS-Devices"))
     tree = ET.parse(str(in_path))
     root = tree.getroot()
 
@@ -886,7 +886,7 @@ def rewrite_manifest_xml(in_path, out_path, branch="expressiveos-2.0", remotes_t
 
 
 def cmd_rewrite_manifest(args):
-    split_orgs = set(args.orgs.split(",")) if args.orgs else {"ExpressiveOS-ASB", "ExpressiveOS-Devices"}
+    split_orgs = set(args.orgs.split(",")) if args.orgs else {"ExpressiveOS", "ExpressiveOS-ASB", "ExpressiveOS-Devices"}
     counts, moved = rewrite_manifest_xml(
         args.manifest_in,
         args.manifest_out,
@@ -934,8 +934,8 @@ def build_parser():
     p_pub.add_argument("--org", default="all", help="org name or 'all'")
     p_pub.add_argument("--dry-run", action="store_true")
 
-    p_tr = sub.add_parser("transfer", help="transfer repos from ExpressiveOS into target orgs")
-    p_tr.add_argument("--orgs", help="comma-separated subset of target orgs (default: ExpressiveOS-ASB,ExpressiveOS-Devices,ExpressiveOS-Legacy)")
+    p_tr = sub.add_parser("transfer", help="transfer repos between ExpressiveOS orgs to match catalog")
+    p_tr.add_argument("--orgs", help="comma-separated subset of target orgs (default: ExpressiveOS,ExpressiveOS-ASB,ExpressiveOS-Devices,ExpressiveOS-Legacy)")
     p_tr.add_argument("--apply", action="store_true", help="actually execute GitHub API transfers (default is dry-run)")
     p_tr.add_argument("--skip-profile-refresh", action="store_true")
 
@@ -943,7 +943,7 @@ def build_parser():
     p_rw.add_argument("--in", dest="manifest_in", required=True, help="input default.xml")
     p_rw.add_argument("--out", dest="manifest_out", required=True, help="output default.xml")
     p_rw.add_argument("--branch", default="expressiveos-2.0")
-    p_rw.add_argument("--orgs", help="comma-separated split orgs (default: ExpressiveOS-ASB,ExpressiveOS-Devices)")
+    p_rw.add_argument("--orgs", help="comma-separated split orgs (default: ExpressiveOS,ExpressiveOS-ASB,ExpressiveOS-Devices)")
 
     return ap
 
