@@ -1869,6 +1869,7 @@ jobs:
                 mkdir -p -- "$st" && touch -- "$st/installclean"
                 m -j"$(nproc)" aapt2 "${@:3}" \
                   "$EOS_PRODUCT_OUT/product/media/bootanimation_silk_aurora.zip" \
+                  "$EOS_PRODUCT_OUT/product/media/bootanimation_kinetic_bloom.zip" \
                   "$EOS_PRODUCT_OUT/product/media/bootanimation_holiday.zip" \
                   "$EOS_PRODUCT_OUT/product/etc/init/expressiveos-bootanim-hint.rc"
 
@@ -1877,9 +1878,13 @@ jobs:
                 [[ -f "$sa" && "$(sha256sum -- "$sa" | cut -d" " -f1)" = "$BOOTANIM_SILK_AURORA_ZIP_SHA256" ]] \
                   || fail "$sa missing or SHA-256 mismatch"
                 echo "INSTALLED_SILK_AURORA_SHA256=$(sha256sum -- "$sa" | cut -d" " -f1)"
+                kb="$EOS_PRODUCT_OUT/product/media/bootanimation_kinetic_bloom.zip"
+                [[ -f "$kb" && "$(sha256sum -- "$kb" | cut -d" " -f1)" = "$BOOTANIM_KINETIC_BLOOM_ZIP_SHA256" ]] \
+                  || fail "$kb missing or SHA-256 mismatch"
+                echo "INSTALLED_KINETIC_BLOOM_SHA256=$(sha256sum -- "$kb" | cut -d" " -f1)"
 
                 if [[ -f "$EOS_PRODUCT_OUT/system/lib64/libbootanimation_preapex.so" && -f "$EOS_PRODUCT_OUT/system_ext/etc/selinux/system_ext_sepolicy.cil" ]]; then
-                  O="$EOS_PRODUCT_OUT" kit="$1" bash -euo pipefail -c '\''fail(){ echo "FAIL: $*" >&2; exit 1; }; eval "$(sed -n "381,408p" "$kit/tools/eos-verify.sh")"'\''
+                  O="$EOS_PRODUCT_OUT" kit="$1" bash -euo pipefail -c '\''fail(){ echo "FAIL: $*" >&2; exit 1; }; eval "$(sed -n "381,410p" "$kit/tools/eos-verify.sh")"'\''
                 fi
 
                 apk="$EOS_PRODUCT_OUT/system_ext/priv-app/SettingsGoogle/SettingsGoogle.apk"
@@ -1890,6 +1895,8 @@ jobs:
                   cat "$RUNNER_TEMP/ba-arrays.txt"
                   grep -qF "\"Silk Aurora\"" "$RUNNER_TEMP/ba-arrays.txt" || fail "SettingsGoogle.apk missing Silk Aurora entry"
                   grep -qF "\"silk_aurora\"" "$RUNNER_TEMP/ba-arrays.txt" || fail "SettingsGoogle.apk missing silk_aurora value"
+                  grep -qF "\"Kinetic Bloom\"" "$RUNNER_TEMP/ba-arrays.txt" || fail "SettingsGoogle.apk missing Kinetic Bloom entry"
+                  grep -qF "\"kinetic_bloom\"" "$RUNNER_TEMP/ba-arrays.txt" || fail "SettingsGoogle.apk missing kinetic_bloom value"
                   python3 -I -c '\''import sys, zipfile; zf = zipfile.ZipFile(sys.argv[1]); dex = b"".join(zf.read(n) for n in zf.namelist() if n.endswith(".dex")); miss = [s for s in (b"Lorg/expressiveos/settings/utils/BootAnimationUtils;", b"Lorg/expressiveos/settings/fragments/themes/BootAnimationController;", b"Lorg/expressiveos/settings/fragments/themes/BootAnimationKt;", b"Lorg/expressiveos/settings/fragments/themes/Themes;", b"NAME_HOLIDAY", b"isCustomZipSupported") if s not in dex]; miss and sys.exit(f"FAIL: missing {miss!r} in SettingsGoogle.apk"); print("SETTINGS_GOOGLE_DEX_AND_RESOURCES=OK")'\'' "$apk"
                 fi
               ' _ "$KIT" "$EOS_TOP" "${mods[@]}"

@@ -4,6 +4,7 @@
 #   tools/make-bootanim.sh FONT.ttf [OUT.zip] [--preview OUT.mp4]
 #   tools/make-bootanim.sh --holiday FONT.ttf [OUT.zip] [--preview OUT.mp4 [--palette COLOURS]]
 #   tools/make-bootanim.sh --silk-aurora FONT.ttf [OUT.zip] [--preview OUT.mp4]
+#   tools/make-bootanim.sh --kinetic-bloom FONT.ttf [OUT.zip] [--preview OUT.mp4]
 #
 # FONT.ttf is Google Sans Flex from ExpressiveLauncher (bootanim.conf has the path and
 # sha256). OUT.zip defaults to ../bootanimation.zip. Prints the new sha256 and size for
@@ -17,6 +18,9 @@
 # --silk-aurora renders the Silk Aurora style (render-silk-aurora.py, needs opencv-python),
 # by default to ../bootanimation_silk_aurora.zip, and prints BOOTANIM_SILK_AURORA_ZIP_SHA256
 # and _SIZE.
+# --kinetic-bloom renders the Kinetic Bloom M3 Expressive style (render-kinetic-bloom.py,
+# needs opencv-python), by default to ../bootanimation_kinetic_bloom.zip, and prints
+# BOOTANIM_KINETIC_BLOOM_ZIP_SHA256 and _SIZE.
 set -euo pipefail
 fail() { echo "FAIL: $*" >&2; exit 1; }
 tools="$(cd "$(dirname -- "$(readlink -f -- "$0")")" && pwd)"
@@ -26,18 +30,19 @@ repo="$(cd "$kit/../.." && pwd)"
 source "$kit/bootanim.conf"
 sha256() { if command -v sha256sum >/dev/null; then sha256sum -- "$1"; else shasum -a 256 -- "$1"; fi | cut -d' ' -f1; }
 
-font='' out='' preview='' holiday=0 silk_aurora=0 palette=()
+font='' out='' preview='' holiday=0 silk_aurora=0 kinetic_bloom=0 palette=()
 while [[ $# -gt 0 ]]; do
     case $1 in
         --preview) preview=${2:?--preview needs a path}; shift 2 ;;
         --holiday) holiday=1; shift ;;
         --silk-aurora) silk_aurora=1; shift ;;
+        --kinetic-bloom) kinetic_bloom=1; shift ;;
         --palette) palette=(--palette "${2:?--palette needs RRGGBB,RRGGBB,RRGGBB,RRGGBB}"); shift 2 ;;
         *) if [[ -z "$font" ]]; then font=$1; else out=$1; fi; shift ;;
     esac
 done
-[[ -n "$font" ]] || fail "usage: make-bootanim.sh [--holiday | --silk-aurora] FONT.ttf [OUT.zip] [--preview OUT.mp4]"
-[[ $((holiday + silk_aurora)) -le 1 ]] || fail "choose at most one of --holiday and --silk-aurora"
+[[ -n "$font" ]] || fail "usage: make-bootanim.sh [--holiday | --silk-aurora | --kinetic-bloom] FONT.ttf [OUT.zip] [--preview OUT.mp4]"
+[[ $((holiday + silk_aurora + kinetic_bloom)) -le 1 ]] || fail "choose at most one of --holiday, --silk-aurora and --kinetic-bloom"
 [[ ${#palette[@]} = 0 || $holiday = 1 ]] || fail "--palette is for --holiday's preview"
 renderer="$tools/render.py"
 if [[ $holiday = 1 ]]; then
@@ -45,6 +50,9 @@ if [[ $holiday = 1 ]]; then
 elif [[ $silk_aurora = 1 ]]; then
     out=${out:-$kit/bootanimation_silk_aurora.zip} dynamic=() var=BOOTANIM_SILK_AURORA_ZIP
     renderer="$tools/render-silk-aurora.py"
+elif [[ $kinetic_bloom = 1 ]]; then
+    out=${out:-$kit/bootanimation_kinetic_bloom.zip} dynamic=() var=BOOTANIM_KINETIC_BLOOM_ZIP
+    renderer="$tools/render-kinetic-bloom.py"
 else
     out=${out:-$kit/bootanimation.zip} dynamic=() var=BOOTANIM_ZIP
 fi
@@ -55,9 +63,9 @@ logo="$repo/$BOOTANIM_LOGO"
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/bootanim.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
-if [[ $silk_aurora = 1 ]]; then
+if [[ $silk_aurora = 1 || $kinetic_bloom = 1 ]]; then
     python3 -I "$renderer" "$logo" "$font" "$work/src" > "$work/part0.log" 2>&1 \
-        || { cat "$work/part0.log" >&2; fail "rendering Silk Aurora failed"; }
+        || { cat "$work/part0.log" >&2; fail "rendering $(basename -- "$renderer") failed"; }
 else
     pids=()
     for part in part0 part1 part2; do

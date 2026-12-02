@@ -80,6 +80,27 @@ tools/make-bootanim.sh --silk-aurora <ExpressiveLauncher>/android/lawnchair/res/
     --preview /tmp/silk-aurora.mp4
 ```
 
+## Kinetic Bloom (Material 3 Expressive Studio option)
+
+Expressive Studio (`Themes -> Boot animation`) also offers **Kinetic Bloom**
+(`/product/media/bootanimation_kinetic_bloom.zip`, `persist.sys.bootanim.name=kinetic_bloom`),
+drawn by `tools/render-kinetic-bloom.py` from official AndroidX `MaterialShapes` / `Morph` cubic
+Beziers, Evolver's `Bloom.kt` flat tonal tokens, and Google Sans Flex variable-axis spring
+typography on the same `1080x1320` `#000000` canvas at 30 fps:
+
+| Part | desc.txt | What happens | Length |
+|---|---|---|---|
+| `part0` | `c 1 0` | A spec-exact Material 3 `ContainedLoadingIndicator` (`CornerFull` circle + `SoftBurst -> Cookie9Sided -> Pentagon -> Pill -> Sunny -> Cookie4Sided`) segments across a tight `2dp` seam into four `darkTile` Teardrop containers whose inner shapes collide inward and morph into nested `Bloom.mid` Teardrop petals above variable-axis `"ExpressiveOS"`. | 112 frames = 3.7 s |
+| `part1` | `c 0 0` | The outer `2dp`-seam Clover stays locked while the four inner Bloom petals run a clockwise `MaterialShapes` morph relay (`SoftBurst`, `Cookie9Sided`, `Pentagon`, `Sunny`). Repeats until boot completes. | 56 frames = 1.9 s a loop |
+| `part2` | `c 1 0` | Gentle completion swell, luminous wordmark lift, and unified `Morph(TeardropPetal -> Circle)` iris-collapse onto `#000000`. | 28 frames = 0.9 s |
+
+Regenerate with:
+
+```
+tools/make-bootanim.sh --kinetic-bloom <ExpressiveLauncher>/android/lawnchair/res/font/googlesansflex_variable.ttf \
+    --preview /tmp/kinetic-bloom.mp4
+```
+
 ## Holiday boot animations
 
 While a holiday theme is on, the phone boots a copy of this animation in the holiday's colours:
