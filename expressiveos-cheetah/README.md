@@ -336,25 +336,25 @@ and prints `VERIFIED_QUICK <name>`.
 
 ## The monthly update (EOS 2.0 pure AOSP)
 
-ExpressiveOS 2.0 is built directly on pure AOSP (`android-17.0.0_r1` base, branch `expressiveos-2.0` in
+ExpressiveOS 2.0 is built directly on pure AOSP (`android-17.0.0_r2` / `cp4a` base, branch `expressiveos-2.0` in
 `ExpressiveOS/manifest`, zero LineageOS remotes or repos). Its 107 non-AOSP repositories are split across
 three active GitHub organizations plus one archived 1.x org (managed by `sources/eos-org-organize.py`):
 
-- **`ExpressiveOS`** (`remote="expressiveos"`, 58 manifest projects + `manifest` + `blobs`): Core platform, frameworks, system daemons, custom apps, vendor/GMS/UI, and the Git LFS backing store (`ExpressiveOS/blobs`, referenced by `.lfsconfig` in `vendor_gms`, `vendor_google_cheetah`, and `vendor_google_husky`).
+- **`ExpressiveOS`** (`remote="expressiveos"`, 60 manifest projects + `manifest` + `blobs`): Core platform, frameworks, system daemons, custom apps, vendor/GMS/UI, and the Git LFS backing store (`ExpressiveOS/blobs`, referenced by `.lfsconfig` in `vendor_gms`, `vendor_google_cheetah`, and `vendor_google_husky`).
 - **`ExpressiveOS-Devices`** (`remote="expressiveos-devices"`, 15 projects): Pixel device trees (`device_google_*`), Pixel HALs/sepolicy (`hardware_google_*`), and vendor blob repos (`vendor_google_{cheetah,husky}`).
-- **`ExpressiveOS-ASB`** (`remote="expressiveos-asb"`, 34+ projects): Pure upstream AOSP repositories carrying monthly Android Security Bulletin (ASB) cherry-picks (all new monthly `NEW_FORK_NEEDED` repos are created here automatically with standardized `fn-*` / `eos-asb-patch` topics).
+- **`ExpressiveOS-ASB`** (`remote="expressiveos-asb"`, 32+ projects): Pure upstream AOSP repositories carrying monthly Android Security Bulletin (ASB) cherry-picks (all new monthly `NEW_FORK_NEEDED` repos are created here automatically with standardized `fn-*` / `eos-asb-patch` topics).
 - **`ExpressiveOS-Legacy`** (18 archived read-only repos, not in 2.0 manifest): Frozen EOS 1.x-only repositories.
 
-Because Google's monthly `android-security-17.0.0_r*` branch diverged from `android-17.0.0_r1`,
+Because Google's monthly `android-security-17.0.0_r*` branch diverges from `android-17.0.0_r*` release tags,
 `sources/update-aosp.py` never switches `<default revision>` to the security tag. Instead, once a month when
 Google publishes the Android Security Bulletin tags (and only when Daryl says go), `update-aosp.py`
 cherry-picks `--no-merges` ASB commits between `AOSP_SEC_TAG` and `TARGET_SEC_TAG` onto each affected repo,
-bumps `release/flag_values/cp2a/RELEASE_PLATFORM_SECURITY_PATCH.textproto` in `vendor/expressiveos`, and
+bumps `release/flag_values/cp4a/RELEASE_PLATFORM_SECURITY_PATCH.textproto` in `vendor/expressiveos`, and
 rewrites `default.xml` + `last-update.conf` with 40-hex commit SHAs.
 
-> **QPR release tags (`android-17.0.0_r2+`) vs monthly ASB tags (`android-security-17.0.0_r*`).**
+> **QPR release tags (`android-17.0.0_r3+`) vs monthly ASB tags (`android-security-17.0.0_r*`).**
 > `update-aosp.py check` queries both `android-17.0.0_r*` and `android-security-17.0.0_r*` on
-> `android.googlesource.com/platform/manifest`. If a new quarterly platform release tag (`android-17.0.0_r2+`)
+> `android.googlesource.com/platform/manifest`. If a new quarterly platform release tag (`android-17.0.0_r3+`)
 > appears beyond `last-update.conf`'s `AOSP_BASE_TAG`, `check` prints an explicit `NOTE:` warning:
 > `update-aosp.py` cherry-picks `android-security-17.0.0_r*` ASB fixes onto the current `AOSP_BASE_TAG`,
 > whereas rebasing the 107+ ExpressiveOS forks onto a full QPR source drop requires manual review.

@@ -12,7 +12,7 @@ Subcommands:
   apply-metadata      Idempotently apply standardized topics, descriptions, and archive legacy repos.
   render-profile      Render categorized org profile README markdown for one or all orgs.
   publish-profile     Create <org>/.github if needed and publish profile/README.md.
-  transfer            Safely transfer repos from ExpressiveOS to target orgs (unarchives/re-archives legacy).
+  transfer            Safely transfer repos between ExpressiveOS orgs to match catalog (unarchives/re-archives legacy).
   rewrite-manifest    Deterministically rewrite default.xml to use multi-org remotes and lint-check it.
 """
 
@@ -146,10 +146,10 @@ def _legacy(fn, desc):
 # Canonical 127-repository catalog for ExpressiveOS.
 REPO_CATALOG = {
     # -------------------------------------------------------------------------
-    # ExpressiveOS (Core ROM — 60 repos)
+    # ExpressiveOS (Core ROM — 62 repos)
     # -------------------------------------------------------------------------
     # Manifest & Infrastructure (2)
-    "manifest": _core("infra", "ExpressiveOS repo manifest (expressiveos-2.0 pure AOSP android-17.0.0_r1 + ASB pins)", track="eos-infra"),
+    "manifest": _core("infra", "ExpressiveOS repo manifest (expressiveos-2.0 pure AOSP android-17.0.0_r2 + ASB pins)", track="eos-infra"),
     "blobs": _core("infra", "Git LFS object store for ExpressiveOS vendor_gms, vendor_google_cheetah, and vendor_google_husky", track="eos-infra"),
 
     # Core Runtime & Build System (5)
@@ -167,15 +167,17 @@ REPO_CATALOG = {
     "frameworks_native": _core("frameworks", "Native Android framework services (SurfaceFlinger, InputFlinger, Binder) for ExpressiveOS 2.0"),
     "frameworks_opt_telephony": _core("frameworks", "Android telephony framework (frameworks/opt/telephony) for ExpressiveOS 2.0"),
 
-    # System (4)
+    # System (5)
     "system_core": _core("system", "Android init, libcutils, adb/fastboot core utilities (system/core) for ExpressiveOS 2.0"),
     "system_fs_fs_mgr": _core("system", "Filesystem mount and dynamic partition manager (system/fs/fs_mgr) for ExpressiveOS 2.0"),
+    "system_netd": _core("system", "Android network daemon (system/netd) with CalyxOS per-app firewall hooks for ExpressiveOS 2.0"),
     "system_sepolicy": _core("system", "Platform SELinux policies (system/sepolicy) for ExpressiveOS 2.0"),
     "system_update_engine": _core("system", "A/B seamless OTA update engine (system/update_engine) with performance mode"),
 
-    # Hardware (2)
+    # Hardware (3)
     "hardware_expressiveos_interfaces": _core("hardware", "ExpressiveOS vendor AIDL HAL interfaces (health, powershare, touch)"),
     "hardware_interfaces": _core("hardware", "AOSP HAL interface definitions (hardware/interfaces) for ExpressiveOS 2.0"),
+    "hardware_st_nfc": _core("hardware", "ST Microelectronics NFC HAL (hardware/st/nfc) with ExpressiveOS 2.0 compatibility patches"),
 
     # Apps (16)
     "packages_apps_AppLocker": _core("apps", "Per-app biometric AppLocker app for ExpressiveOS 2.0"),
@@ -231,7 +233,7 @@ REPO_CATALOG = {
     "vendor_themes": _core("vendor", "ExpressiveOS 2.0 theme catalog manifests and style overlays"),
 
     # -------------------------------------------------------------------------
-    # ExpressiveOS-ASB (Pure AOSP Monthly Security-Patch Forks — 34 repos)
+    # ExpressiveOS-ASB (Pure AOSP Monthly Security-Patch Forks — 32 repos)
     # -------------------------------------------------------------------------
     "external_aac": _asb("external", "external/aac"),
     "external_avb": _asb("external", "external/avb"),
@@ -248,7 +250,6 @@ REPO_CATALOG = {
     "external_wpa_supplicant_8": _asb("external", "external/wpa_supplicant_8"),
     "hardware_nxp_nfc": _asb("hardware", "hardware/nxp/nfc"),
     "hardware_nxp_secure_element": _asb("hardware", "hardware/nxp/secure_element"),
-    "hardware_st_nfc": _asb("hardware", "hardware/st/nfc"),
     "packages_apps_Contacts": _asb("apps", "packages/apps/Contacts"),
     "packages_apps_ContactsPicker": _asb("apps", "packages/apps/ContactsPicker"),
     "packages_modules_IntentResolver": _asb("modules", "packages/modules/IntentResolver"),
@@ -265,7 +266,6 @@ REPO_CATALOG = {
     "system_gsid": _asb("system", "system/gsid"),
     "system_libfmq": _asb("system", "system/libfmq"),
     "system_libufdt": _asb("system", "system/libufdt"),
-    "system_netd": _asb("system", "system/netd"),
     "trusty_user_base": _asb("core-build", "trusty/user/base"),
 
     # -------------------------------------------------------------------------
@@ -385,15 +385,26 @@ def catalog_entry_for(name):
 
 
 def cmd_audit(args):
-    existing_orgs, live, _ = fetch_all_live_repos()
+    existing_orgs, live, by_org = fetch_all_live_repos()
     print(f"Existing GitHub organizations: {', '.join(existing_orgs)}")
     missing_orgs = [o for o in ORGS if o not in existing_orgs]
     if missing_orgs:
         print(f"Not yet created: {', '.join(missing_orgs)}")
 
+    org_holders = defaultdict(list)
+    for org in existing_orgs:
+        for name in by_org.get(org, {}):
+            if name != ".github":
+                org_holders[name].append(org)
+    duplicates = {n: orgs for n, orgs in sorted(org_holders.items()) if len(orgs) > 1}
+
     uncataloged = sorted(set(live) - set(REPO_CATALOG))
     missing_live = sorted(set(REPO_CATALOG) - set(live))
     print(f"Cataloged repos: {len(REPO_CATALOG)} | Live repos (excl. .github): {len(live)}")
+    if duplicates:
+        print(f"  Duplicate repos across orgs ({len(duplicates)}):")
+        for n, orgs in duplicates.items():
+            print(f"    {n}: {', '.join(orgs)}")
     if uncataloged:
         print(f"  Uncataloged live repos ({len(uncataloged)}): {', '.join(uncataloged)}")
     if missing_live:
@@ -557,7 +568,7 @@ def render_profile_readme(org, live_repos=None, target_view=False):
         lines += [
             "## Quick Links",
             "",
-            "- **ROM Manifest (`expressiveos-2.0`, AOSP `android-17.0.0_r1` + monthly ASB):** [`ExpressiveOS/manifest`](https://github.com/ExpressiveOS/manifest)",
+            "- **ROM Manifest (`expressiveos-2.0`, AOSP `android-17.0.0_r2` + monthly ASB):** [`ExpressiveOS/manifest`](https://github.com/ExpressiveOS/manifest)",
             "- **Build Kit, Release Tools & Web Flasher:** [`denson9874/Denson9874-Device-Central`](https://github.com/denson9874/Denson9874-Device-Central)",
             "- **Expressive Launcher:** [`denson9874/ExpressiveLauncher`](https://github.com/denson9874/ExpressiveLauncher)",
             "- **Live OTA Feed:** [`denson9874/expressiveos_ota`](https://github.com/denson9874/expressiveos_ota)",
@@ -764,7 +775,7 @@ def wait_for_transfer(target_org, repo, timeout_secs=60):
 
 def cmd_transfer(args):
     target_filter = set(args.orgs.split(",")) if args.orgs else {
-        "ExpressiveOS-ASB", "ExpressiveOS-Devices", "ExpressiveOS-Legacy"
+        "ExpressiveOS", "ExpressiveOS-ASB", "ExpressiveOS-Devices", "ExpressiveOS-Legacy"
     }
     unknown = target_filter - set(ORGS)
     if unknown:
@@ -777,21 +788,23 @@ def cmd_transfer(args):
         print("Create them at https://github.com/account/organizations/new?plan=free first.", file=sys.stderr)
         return 2
 
-    existing_orgs, live, by_org = fetch_all_live_repos()
+    existing_orgs, _, by_org = fetch_all_live_repos()
     moves = []
     for name, spec in sorted(REPO_CATALOG.items()):
         dest = spec["target_org"]
         if dest not in target_filter:
             continue
-        info = live.get(name)
-        if info is None:
+        holders = [o for o in existing_orgs if name in by_org.get(o, {})]
+        if not holders:
             print(f"  [warn] {name} not found in any ExpressiveOS org; skipping", file=sys.stderr)
             continue
-        if info["org"] == dest:
+        if len(holders) > 1:
+            raise RuntimeError(f"collision: {name} exists in multiple orgs ({', '.join(holders)})")
+        src_org = holders[0]
+        if src_org == dest:
             continue
-        if name in by_org.get(dest, {}):
-            raise RuntimeError(f"collision: {dest}/{name} already exists while {info['org']}/{name} is also present")
-        moves.append((info["org"], dest, name, info["archived"], spec["archive"]))
+        info = by_org[src_org][name]
+        moves.append((src_org, dest, name, info["archived"], spec["archive"]))
 
     print(f"Planned repo transfers: {len(moves)} (apply={args.apply})")
     for src, dest, name, cur_arch, want_arch in moves:
@@ -829,23 +842,28 @@ def cmd_transfer(args):
 
 
 def rewrite_manifest_xml(in_path, out_path, branch="expressiveos-2.0", remotes_to_split=None):
-    """Rewrite default.xml to route ASB and Device projects to their dedicated remotes.
+    """Rewrite default.xml to route Core, ASB, and Device projects to their catalog remotes.
 
     Preserves all 40-hex commit SHAs, paths, linkfiles, copyfiles, and annotations verbatim.
     Returns dict of counts per remote.
     """
-    split_orgs = set(remotes_to_split or ("ExpressiveOS-ASB", "ExpressiveOS-Devices"))
+    split_orgs = set(
+        ("ExpressiveOS", "ExpressiveOS-ASB", "ExpressiveOS-Devices")
+        if remotes_to_split is None
+        else remotes_to_split
+    )
     tree = ET.parse(str(in_path))
     root = tree.getroot()
 
     existing_remotes = {r.get("name"): r for r in root.findall("remote")}
-    # Insert missing remotes immediately after remote="expressiveos"
+    # Insert missing remotes immediately after existing <remote> declarations
     insert_idx = 0
     for idx, child in enumerate(list(root)):
         if child.tag == "remote":
             insert_idx = idx + 1
 
     add_specs = [
+        ("ExpressiveOS", "expressiveos", "https://github.com/ExpressiveOS"),
         ("ExpressiveOS-ASB", "expressiveos-asb", "https://github.com/ExpressiveOS-ASB"),
         ("ExpressiveOS-Devices", "expressiveos-devices", "https://github.com/ExpressiveOS-Devices"),
     ]
@@ -886,7 +904,11 @@ def rewrite_manifest_xml(in_path, out_path, branch="expressiveos-2.0", remotes_t
 
 
 def cmd_rewrite_manifest(args):
-    split_orgs = set(args.orgs.split(",")) if args.orgs else {"ExpressiveOS-ASB", "ExpressiveOS-Devices"}
+    valid_remote_orgs = {org for org, meta in ORGS.items() if meta.get("remote")}
+    split_orgs = set(args.orgs.split(",")) if args.orgs else set(valid_remote_orgs)
+    unknown = split_orgs - valid_remote_orgs
+    if unknown:
+        raise RuntimeError(f"invalid manifest remote org(s): {', '.join(sorted(unknown))}")
     counts, moved = rewrite_manifest_xml(
         args.manifest_in,
         args.manifest_out,
@@ -934,8 +956,8 @@ def build_parser():
     p_pub.add_argument("--org", default="all", help="org name or 'all'")
     p_pub.add_argument("--dry-run", action="store_true")
 
-    p_tr = sub.add_parser("transfer", help="transfer repos from ExpressiveOS into target orgs")
-    p_tr.add_argument("--orgs", help="comma-separated subset of target orgs (default: ExpressiveOS-ASB,ExpressiveOS-Devices,ExpressiveOS-Legacy)")
+    p_tr = sub.add_parser("transfer", help="transfer repos between ExpressiveOS orgs to match catalog")
+    p_tr.add_argument("--orgs", help="comma-separated subset of target orgs (default: ExpressiveOS,ExpressiveOS-ASB,ExpressiveOS-Devices,ExpressiveOS-Legacy)")
     p_tr.add_argument("--apply", action="store_true", help="actually execute GitHub API transfers (default is dry-run)")
     p_tr.add_argument("--skip-profile-refresh", action="store_true")
 
@@ -943,7 +965,7 @@ def build_parser():
     p_rw.add_argument("--in", dest="manifest_in", required=True, help="input default.xml")
     p_rw.add_argument("--out", dest="manifest_out", required=True, help="output default.xml")
     p_rw.add_argument("--branch", default="expressiveos-2.0")
-    p_rw.add_argument("--orgs", help="comma-separated split orgs (default: ExpressiveOS-ASB,ExpressiveOS-Devices)")
+    p_rw.add_argument("--orgs", help="comma-separated split orgs (default: ExpressiveOS,ExpressiveOS-ASB,ExpressiveOS-Devices)")
 
     return ap
 

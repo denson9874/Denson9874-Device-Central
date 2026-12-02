@@ -134,7 +134,15 @@ jobs:
           M_TMP=$(mktemp -d /tmp/manifest-lint.XXXXXX)
           trap 'rm -rf -- "$M_TMP"' EXIT
           perl -e 'alarm 45; exec @ARGV' -- curl -fsSL https://raw.githubusercontent.com/ExpressiveOS/manifest/expressiveos-2.0/default.xml -o "$M_TMP/default.xml"
-          perl -e 'alarm 45; exec @ARGV' -- curl -fsSL https://raw.githubusercontent.com/ExpressiveOS/vendor_expressiveos/expressiveos-2.0/release/flag_values/cp2a/RELEASE_PLATFORM_SECURITY_PATCH.textproto -o "$M_TMP/spl.textproto"
+          SPL_BASE="https://raw.githubusercontent.com/ExpressiveOS/vendor_expressiveos/expressiveos-2.0/release/flag_values"
+          SPL_CODE=$(perl -e 'alarm 45; exec @ARGV' -- curl -sSL -o "$M_TMP/spl.textproto" -w '%{http_code}' "$SPL_BASE/cp4a/RELEASE_PLATFORM_SECURITY_PATCH.textproto")
+          if [[ "$SPL_CODE" == "404" ]]; then
+            echo "note: cp4a SPL not yet on vendor_expressiveos@expressiveos-2.0 (HTTP 404); falling back to cp2a"
+            perl -e 'alarm 45; exec @ARGV' -- curl -fsSL "$SPL_BASE/cp2a/RELEASE_PLATFORM_SECURITY_PATCH.textproto" -o "$M_TMP/spl.textproto"
+          elif [[ "$SPL_CODE" != "200" ]]; then
+            echo "::error::unexpected HTTP $SPL_CODE fetching cp4a SPL textproto"
+            exit 1
+          fi
           perl -e 'alarm 45; exec @ARGV' -- xmllint --noout "$M_TMP/default.xml"
           perl -e 'alarm 45; exec @ARGV' -- python3 -B expressiveos-cheetah/sources/update-aosp.py lint "$M_TMP/default.xml" --spl-file "$M_TMP/spl.textproto"
 

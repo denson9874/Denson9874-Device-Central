@@ -330,7 +330,7 @@ out)
         "$O"/product/priv-app "$O"/vendor/app "$O"/vendor/priv-app "$O"/odm/app "$O"/odm/priv-app \
         -mindepth 2 -maxdepth 2 -name '*.apk' -print0 2>/dev/null \
         | xargs -0 -r python3 -I "$kit/tools/apk-info.py" --home > "$T/home" 2>&1 || true
-    el_pr= pixel_home_off=0 others=() off=() unread=() suw=()
+    el_pr='' pixel_home_off=0 others=() off=() unread=() suw=()
     pixel_sysconfig_disables=0
     if grep -qF "class=\"${PIXEL_HOME#*/}\" enabled=\"false\"" "$O/system_ext/etc/sysconfig/$PIXEL_SYSCONFIG" 2>/dev/null; then
         pixel_sysconfig_disables=1
@@ -417,12 +417,22 @@ out)
     else
         bad "system_ext/etc/sysconfig/preinstalled-packages-$EL_PACKAGE.xml: [${got:-missing}], want [install-in FULL install-in SYSTEM]"
     fi
-    hits=()
+    ux_hits=()
+    merged_ux="$O/system_ext/etc/sysconfig/preinstalled-packages-merged-system_ext.xml"
     while IFS= read -r f; do
-        [[ "$f" != "$ux" && -n "$(xq install-in "$f" "$EL_PACKAGE" 2>/dev/null || true)" ]] && hits+=("${f#"$O/"}")
+        [[ "$f" = "$ux" ]] && continue
+        got=$(xq install-in "$f" "$EL_PACKAGE" 2>/dev/null | LC_ALL=C sort | paste -sd' ' || true)
+        [[ -z "$got" ]] && continue
+        # Android 17 QPR2 (cp4a) Soong merges per-package sysconfig XMLs into
+        # preinstalled-packages-merged-system_ext.xml; allow it only when its
+        # user-type rules match preinstalled-packages-$EL_PACKAGE.xml exactly.
+        if [[ "$f" = "$merged_ux" && "$got" = "install-in FULL install-in SYSTEM" ]]; then
+            continue
+        fi
+        ux_hits+=("${f#"$O/"}")
     done < <(grep -rlF -- "\"$EL_PACKAGE\"" "$O"/system/etc/sysconfig "$O"/system_ext/etc/sysconfig "$O"/product/etc/sysconfig "$O"/vendor/etc/sysconfig "$O"/odm/etc/sysconfig 2>/dev/null || true)
-    [[ ${#hits[@]} = 0 ]] && pass "no other sysconfig XML sets which users get $EL_PACKAGE" \
-        || bad "other sysconfig XMLs set which users get $EL_PACKAGE: ${hits[*]}"
+    [[ ${#ux_hits[@]} = 0 ]] && pass "no other sysconfig XML sets which users get $EL_PACKAGE" \
+        || bad "other sysconfig XMLs set which users get $EL_PACKAGE: ${ux_hits[*]}"
     # The two overlays, on system_ext (after every product overlay), with the kit's values
     ov() {   # ov <apk> <the kit's overlay folder> <resource value>...
         local a=$1 m="$kit/tree/overlay/$2/AndroidManifest.xml" got want r
