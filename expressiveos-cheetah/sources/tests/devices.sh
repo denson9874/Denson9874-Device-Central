@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2034,SC2154,SC2294  # harness env.sh vars and eval-based want() assertions
 # Regression test (devices): the update with more devices in ExpressiveOS's manifest, the manifest
 # lint, verify, and a kit that lacks what the update reads.
 #
