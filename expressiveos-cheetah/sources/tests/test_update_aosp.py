@@ -596,7 +596,31 @@ sys.exit(1)
         self.assertNotEqual(res_bad_ref.returncode, 0)
         self.assertIn("MANIFEST_LINT=FAIL", res_bad_ref.stdout)
 
-        # QPR tag notice when a new android-17.0.0_r3 tag appears beyond AOSP_BASE_TAG
+        # lint --top must auto-discover vendor/expressiveos/release/flag_values/cp4a/RELEASE_PLATFORM_SECURITY_PATCH.textproto
+        lint_top = self.tmp / "lint-top"
+        (lint_top / ".repo" / "manifests").mkdir(parents=True)
+        (lint_top / ".repo" / "manifests" / "default.xml").write_text(good_xml.read_text(encoding="utf-8"), encoding="utf-8")
+        top_spl = lint_top / "vendor" / "expressiveos" / "release" / "flag_values" / "cp4a" / "RELEASE_PLATFORM_SECURITY_PATCH.textproto"
+        top_spl.parent.mkdir(parents=True)
+        top_spl.write_text('name: "RELEASE_PLATFORM_SECURITY_PATCH"\nvalue: {\n  string_value: "2026-12-05"\n}\n', encoding="utf-8")
+        res_top_ok = self.run_cli("lint", "--top", str(lint_top))
+        self.assertEqual(res_top_ok.returncode, 0, res_top_ok.stdout + res_top_ok.stderr)
+        self.assertIn("MANIFEST_LINT=OK", res_top_ok.stdout)
+
+        top_spl.write_text('name: "RELEASE_PLATFORM_SECURITY_PATCH"\nvalue: {\n  string_value: "invalid-date"\n}\n', encoding="utf-8")
+        res_top_bad = self.run_cli("lint", "--top", str(lint_top))
+        self.assertEqual(res_top_bad.returncode, 1)
+        self.assertIn("MANIFEST_LINT=FAIL", res_top_bad.stdout)
+        self.assertIn("invalid SPL date", res_top_bad.stderr)
+
+        # QPR tag notice must NOT fire for android-17.0.0_r1 / _r2 when AOSP_BASE_TAG=android-17.0.0_r2,
+        # and MUST fire once android-17.0.0_r3 appears beyond AOSP_BASE_TAG.
+        run(["git", "--git-dir", str(self.world.aosp_manifest_bare), "tag", "android-17.0.0_r1", "refs/tags/android-security-17.0.0_r1"])
+        run(["git", "--git-dir", str(self.world.aosp_manifest_bare), "tag", "android-17.0.0_r2", "refs/tags/android-security-17.0.0_r2"])
+        res_no_qpr = self.run_cli("check", *self.world.common_args())
+        self.assertEqual(res_no_qpr.returncode, 0, res_no_qpr.stderr)
+        self.assertNotIn("NOTE: new AOSP release tag(s)", res_no_qpr.stdout)
+
         run(["git", "--git-dir", str(self.world.aosp_manifest_bare), "tag", "android-17.0.0_r3", "refs/tags/android-security-17.0.0_r2"])
         res_qpr = self.run_cli("check", *self.world.common_args())
         self.assertEqual(res_qpr.returncode, 0, res_qpr.stderr)

@@ -12,7 +12,7 @@ Subcommands:
   apply-metadata      Idempotently apply standardized topics, descriptions, and archive legacy repos.
   render-profile      Render categorized org profile README markdown for one or all orgs.
   publish-profile     Create <org>/.github if needed and publish profile/README.md.
-  transfer            Safely transfer repos from ExpressiveOS to target orgs (unarchives/re-archives legacy).
+  transfer            Safely transfer repos between ExpressiveOS orgs to match catalog (unarchives/re-archives legacy).
   rewrite-manifest    Deterministically rewrite default.xml to use multi-org remotes and lint-check it.
 """
 
@@ -385,15 +385,26 @@ def catalog_entry_for(name):
 
 
 def cmd_audit(args):
-    existing_orgs, live, _ = fetch_all_live_repos()
+    existing_orgs, live, by_org = fetch_all_live_repos()
     print(f"Existing GitHub organizations: {', '.join(existing_orgs)}")
     missing_orgs = [o for o in ORGS if o not in existing_orgs]
     if missing_orgs:
         print(f"Not yet created: {', '.join(missing_orgs)}")
 
+    org_holders = defaultdict(list)
+    for org in existing_orgs:
+        for name in by_org.get(org, {}):
+            if name != ".github":
+                org_holders[name].append(org)
+    duplicates = {n: orgs for n, orgs in sorted(org_holders.items()) if len(orgs) > 1}
+
     uncataloged = sorted(set(live) - set(REPO_CATALOG))
     missing_live = sorted(set(REPO_CATALOG) - set(live))
     print(f"Cataloged repos: {len(REPO_CATALOG)} | Live repos (excl. .github): {len(live)}")
+    if duplicates:
+        print(f"  Duplicate repos across orgs ({len(duplicates)}):")
+        for n, orgs in duplicates.items():
+            print(f"    {n}: {', '.join(orgs)}")
     if uncataloged:
         print(f"  Uncataloged live repos ({len(uncataloged)}): {', '.join(uncataloged)}")
     if missing_live:
@@ -777,21 +788,23 @@ def cmd_transfer(args):
         print("Create them at https://github.com/account/organizations/new?plan=free first.", file=sys.stderr)
         return 2
 
-    existing_orgs, live, by_org = fetch_all_live_repos()
+    existing_orgs, _, by_org = fetch_all_live_repos()
     moves = []
     for name, spec in sorted(REPO_CATALOG.items()):
         dest = spec["target_org"]
         if dest not in target_filter:
             continue
-        info = live.get(name)
-        if info is None:
+        holders = [o for o in existing_orgs if name in by_org.get(o, {})]
+        if not holders:
             print(f"  [warn] {name} not found in any ExpressiveOS org; skipping", file=sys.stderr)
             continue
-        if info["org"] == dest:
+        if len(holders) > 1:
+            raise RuntimeError(f"collision: {name} exists in multiple orgs ({', '.join(holders)})")
+        src_org = holders[0]
+        if src_org == dest:
             continue
-        if name in by_org.get(dest, {}):
-            raise RuntimeError(f"collision: {dest}/{name} already exists while {info['org']}/{name} is also present")
-        moves.append((info["org"], dest, name, info["archived"], spec["archive"]))
+        info = by_org[src_org][name]
+        moves.append((src_org, dest, name, info["archived"], spec["archive"]))
 
     print(f"Planned repo transfers: {len(moves)} (apply={args.apply})")
     for src, dest, name, cur_arch, want_arch in moves:
@@ -829,23 +842,28 @@ def cmd_transfer(args):
 
 
 def rewrite_manifest_xml(in_path, out_path, branch="expressiveos-2.0", remotes_to_split=None):
-    """Rewrite default.xml to route ASB and Device projects to their dedicated remotes.
+    """Rewrite default.xml to route Core, ASB, and Device projects to their catalog remotes.
 
     Preserves all 40-hex commit SHAs, paths, linkfiles, copyfiles, and annotations verbatim.
     Returns dict of counts per remote.
     """
-    split_orgs = set(remotes_to_split or ("ExpressiveOS", "ExpressiveOS-ASB", "ExpressiveOS-Devices"))
+    split_orgs = set(
+        ("ExpressiveOS", "ExpressiveOS-ASB", "ExpressiveOS-Devices")
+        if remotes_to_split is None
+        else remotes_to_split
+    )
     tree = ET.parse(str(in_path))
     root = tree.getroot()
 
     existing_remotes = {r.get("name"): r for r in root.findall("remote")}
-    # Insert missing remotes immediately after remote="expressiveos"
+    # Insert missing remotes immediately after existing <remote> declarations
     insert_idx = 0
     for idx, child in enumerate(list(root)):
         if child.tag == "remote":
             insert_idx = idx + 1
 
     add_specs = [
+        ("ExpressiveOS", "expressiveos", "https://github.com/ExpressiveOS"),
         ("ExpressiveOS-ASB", "expressiveos-asb", "https://github.com/ExpressiveOS-ASB"),
         ("ExpressiveOS-Devices", "expressiveos-devices", "https://github.com/ExpressiveOS-Devices"),
     ]
@@ -886,7 +904,11 @@ def rewrite_manifest_xml(in_path, out_path, branch="expressiveos-2.0", remotes_t
 
 
 def cmd_rewrite_manifest(args):
-    split_orgs = set(args.orgs.split(",")) if args.orgs else {"ExpressiveOS", "ExpressiveOS-ASB", "ExpressiveOS-Devices"}
+    valid_remote_orgs = {org for org, meta in ORGS.items() if meta.get("remote")}
+    split_orgs = set(args.orgs.split(",")) if args.orgs else set(valid_remote_orgs)
+    unknown = split_orgs - valid_remote_orgs
+    if unknown:
+        raise RuntimeError(f"invalid manifest remote org(s): {', '.join(sorted(unknown))}")
     counts, moved = rewrite_manifest_xml(
         args.manifest_in,
         args.manifest_out,

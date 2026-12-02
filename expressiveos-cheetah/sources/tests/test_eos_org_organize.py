@@ -111,7 +111,11 @@ class TestEosOrgOrganize(unittest.TestCase):
         post_leg = self.mod.render_profile_readme("ExpressiveOS-Legacy", target_view=True)
         self.assertIn("(62 total)", post_main)
         self.assertIn("android-17.0.0_r2", post_main)
+        self.assertIn("https://github.com/ExpressiveOS/hardware_st_nfc", post_main)
+        self.assertIn("https://github.com/ExpressiveOS/system_netd", post_main)
         self.assertIn("(32 total)", post_asb)
+        self.assertNotIn("hardware_st_nfc", post_asb)
+        self.assertNotIn("system_netd", post_asb)
         self.assertIn("(15 total)", post_dev)
         self.assertIn("(18 total)", post_leg)
 
@@ -159,6 +163,39 @@ class TestEosOrgOrganize(unittest.TestCase):
         res2 = self.run_cli("rewrite-manifest", "--in", str(out_xml), "--out", str(out_xml2))
         self.assertEqual(res2.returncode, 0, res2.stdout + res2.stderr)
         self.assertIn("Projects moved to new remotes: 0", res2.stdout)
+
+        # Promoting expressiveos-asb repos back to expressiveos must auto-declare <remote name="expressiveos">
+        # when absent so generated manifest still passes lint.
+        asb_only_in = self.tmp / "asb_only.xml"
+        asb_only_out = self.tmp / "asb_only_out.xml"
+        asb_only_in.write_text(
+            '<?xml version="1.0" encoding="UTF-8"?>\n'
+            "<manifest>\n"
+            '  <remote name="aosp" fetch="https://android.googlesource.com" />\n'
+            '  <remote name="expressiveos-asb" fetch="https://github.com/ExpressiveOS-ASB" revision="expressiveos-2.0" />\n'
+            '  <default revision="refs/tags/android-17.0.0_r2" remote="aosp" sync-j="4" />\n'
+            f'  <project path="hardware/st/nfc" name="hardware_st_nfc" remote="expressiveos-asb" revision="{sha}" />\n'
+            f'  <project path="system/netd" name="system_netd" remote="expressiveos-asb" revision="{sha}" />\n'
+            "</manifest>\n",
+            encoding="utf-8",
+        )
+        res_asb = self.run_cli("rewrite-manifest", "--in", str(asb_only_in), "--out", str(asb_only_out))
+        self.assertEqual(res_asb.returncode, 0, res_asb.stdout + res_asb.stderr)
+        self.assertIn("REWRITE_MANIFEST=OK", res_asb.stdout)
+        asb_root = ET.parse(str(asb_only_out)).getroot()
+        asb_remotes = {r.get("name"): r.get("fetch") for r in asb_root.findall("remote")}
+        self.assertEqual(asb_remotes["expressiveos"], "https://github.com/ExpressiveOS")
+        asb_projs = {p.get("name"): p.get("remote") for p in asb_root.findall("project")}
+        self.assertEqual(asb_projs["hardware_st_nfc"], "expressiveos")
+        self.assertEqual(asb_projs["system_netd"], "expressiveos")
+
+        # Invalid or non-remote orgs passed via --orgs must fail fast
+        res_bad_org = self.run_cli(
+            "rewrite-manifest", "--in", str(in_xml), "--out", str(self.tmp / "bad_out.xml"),
+            "--orgs", "ExpressiveOS-Legacy",
+        )
+        self.assertNotEqual(res_bad_org.returncode, 0)
+        self.assertIn("invalid manifest remote org", res_bad_org.stderr)
 
     def test_mocked_transfer_handles_archived_legacy_and_missing_org_guard(self):
         state_file = self.tmp / "gh_state.json"
@@ -282,6 +319,21 @@ sys.exit(1)
         self.assertIn("system_netd", back_st["repos"]["ExpressiveOS"])
         self.assertNotIn("hardware_st_nfc", back_st["repos"]["ExpressiveOS-ASB"])
         self.assertNotIn("system_netd", back_st["repos"]["ExpressiveOS-ASB"])
+
+        # Symmetric collision detection: duplicate repo in ExpressiveOS + ExpressiveOS-ASB must fail
+        # regardless of whether its target org is ExpressiveOS-ASB or ExpressiveOS.
+        back_st["repos"]["ExpressiveOS"]["external_libpng"] = {"archived": False, "description": "", "topics": []}
+        state_file.write_text(json.dumps(back_st), encoding="utf-8")
+        res_col_asb = self.run_cli("transfer", "--orgs", "ExpressiveOS-ASB", env=gh_env)
+        self.assertNotEqual(res_col_asb.returncode, 0)
+        self.assertIn("collision: external_libpng", res_col_asb.stderr)
+
+        del back_st["repos"]["ExpressiveOS"]["external_libpng"]
+        back_st["repos"]["ExpressiveOS-ASB"]["hardware_st_nfc"] = {"archived": False, "description": "", "topics": []}
+        state_file.write_text(json.dumps(back_st), encoding="utf-8")
+        res_col_core = self.run_cli("transfer", "--orgs", "ExpressiveOS", env=gh_env)
+        self.assertNotEqual(res_col_core.returncode, 0)
+        self.assertIn("collision: hardware_st_nfc", res_col_core.stderr)
 
 
 if __name__ == "__main__":
