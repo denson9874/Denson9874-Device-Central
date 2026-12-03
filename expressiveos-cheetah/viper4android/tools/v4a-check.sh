@@ -125,12 +125,17 @@ tree_aidl() {   # uses $top
         bad "${soc#"$top"/}/sepolicy/vendor/service_contexts doesn't label $V4A_AIDL_SERVICE: the driver couldn't publish it (kit patch 0008)"
     fi
     f="$soc/sepolicy/vendor/viper4android.te"
+    local vf="$soc/sepolicy/system_ext/private/viper_app.te" scx="$soc/sepolicy/system_ext/private/seapp_contexts"
     if grep -qE '^type viper_control_service, service_manager_type;' "$f" 2>/dev/null \
         && grep -qE '^allow hal_audio_default viper_control_service:service_manager add;' "$f" \
-        && grep -qE '^allow priv_app viper_control_service:service_manager find;' "$f" \
-        && grep -qE '^allow priv_app servicemanager:service_manager list;' "$f" \
-        && grep -qE '^binder_call\(priv_app, hal_audio_default\)' "$f"; then
-        pass "${f#"$top"/} lets the audio HAL publish $V4A_AIDL_SERVICE and the app (priv_app) use it"
+        && { { grep -qE '^allow viper_app viper_control_service:service_manager find;' "$f" \
+               && grep -qE '^binder_call\(viper_app, hal_audio_default\)' "$f" \
+               && grep -qE '^allow viper_app servicemanager:service_manager list;' "$vf" 2>/dev/null \
+               && grep -qE 'name=com\.llsl\.viper4android\b.*\bdomain=viper_app\b' "$scx" 2>/dev/null; } \
+             || { grep -qE '^allow priv_app viper_control_service:service_manager find;' "$f" \
+                  && grep -qE '^allow priv_app servicemanager:service_manager list;' "$f" \
+                  && grep -qE '^binder_call\(priv_app, hal_audio_default\)' "$f"; }; }; then
+        pass "${f#"$top"/} lets the audio HAL publish $V4A_AIDL_SERVICE and the app use it"
     else
         bad "${f#"$top"/} is missing or lacks viper_control_service's rules (kit patch 0008)"
     fi
@@ -178,17 +183,20 @@ out_aidl() {   # uses $O
     hits=$([[ ! -d "$O/vendor/etc/vintf" ]] || aidl_effect "$O/vendor/etc/vintf")
     if [[ -n "$hits" ]]; then pass "built VINTF declares the AIDL effect HAL"; else bad "built VINTF (vendor/etc/vintf) doesn't declare the AIDL effect HAL"; fi
     sc="$O/vendor/etc/selinux/vendor_service_contexts" cil="$O/vendor/etc/selinux/vendor_sepolicy.cil"
+    local scil="$O/system_ext/etc/selinux/system_ext_sepolicy.cil"
     if grep -qE "^${V4A_AIDL_SERVICE}[[:space:]]+u:object_r:viper_control_service:s0" "$sc" 2>/dev/null; then
         pass "vendor_service_contexts labels $V4A_AIDL_SERVICE viper_control_service"
     else
         bad "vendor/etc/selinux/vendor_service_contexts doesn't label $V4A_AIDL_SERVICE"
     fi
     if grep -qE '\(allow hal_audio_default viper_control_service \(service_manager \(.*add' "$cil" 2>/dev/null \
-        && grep -qE '\(allow priv_app(_[0-9]+)? viper_control_service \(service_manager \(.*find' "$cil" \
-        && grep -qE '\(allow priv_app(_[0-9]+)? servicemanager(_[0-9]+)? \(service_manager \(.*list' "$cil"; then
+        && { { grep -qE '\(allow viper_app(_[0-9]+)? viper_control_service \(service_manager \(.*find' "$cil" \
+               && grep -qE '\(allow viper_app(_[0-9]+)? servicemanager(_[0-9]+)? \(service_manager \(.*list' "$scil" 2>/dev/null; } \
+             || { grep -qE '\(allow priv_app(_[0-9]+)? viper_control_service \(service_manager \(.*find' "$cil" \
+                  && grep -qE '\(allow priv_app(_[0-9]+)? servicemanager(_[0-9]+)? \(service_manager \(.*list' "$cil"; }; }; then
         pass "vendor_sepolicy.cil lets the audio HAL add $V4A_AIDL_SERVICE and the app find it"
     else
-        bad "vendor/etc/selinux/vendor_sepolicy.cil lacks viper_control_service's add (hal_audio_default) or find (priv_app) rule, or priv_app's servicemanager list (the app's AIDL mode needs it)"
+        bad "vendor/etc/selinux/vendor_sepolicy.cil lacks viper_control_service's add (hal_audio_default) or find (viper_app/priv_app) rule, or servicemanager list (the app's AIDL mode needs it)"
     fi
 }
 device_aidl() {   # uses a, a2, denied, $T
