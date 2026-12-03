@@ -83,7 +83,10 @@ def verify_file(path: Path) -> tuple[str, str]:
         if rc != 0:
             return "fail", f"[bash -n] {out}"
         if shutil.which("shellcheck"):
-            rc2, out2 = run_cmd(["shellcheck", "-S", "warning", str(path)], timeout=6)
+            rc2, out2 = run_cmd(
+                ["shellcheck", "-x", "-P", str(path.parent), "-P", str(path.parent.parent), "-S", "warning", str(path)],
+                timeout=6,
+            )
             if rc2 != 0:
                 return "fail", f"[shellcheck] {out2}"
         return "ok", ""

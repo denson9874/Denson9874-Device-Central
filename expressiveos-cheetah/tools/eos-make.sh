@@ -18,7 +18,7 @@
 #
 # Not -e or -u: envsetup.sh and its functions rely on neither; every step is checked
 set -o pipefail
-done=0
+done=0 kit='' top=''
 # Quiet while run_locked's marker is there: the run waiting for the locks prints it then
 trap '[[ $done = 1 || -e "${EOS_STARTED:-}" ]] || echo "MAKE_EXIT=1"' EXIT
 # shellcheck source=../lib.sh
@@ -106,6 +106,22 @@ fi
 in_top "$top/${tf%/*}"
 pkgs() { rm -f -- "$O"/ExpressiveOS-*.zip "$O"/ExpressiveOS-*.zip.sha256sum "$O/$EOS_DEVICE.json" "$tf"; }
 pkgs
+# Reject pre-2020 mtimes (e.g. canonical 2009-01-01 from ext4/erofs blob extraction) before m:
+# incremental Ninja compares source mtime against out/ and silently skips copying updated blobs.
+mtime_dirs=()
+for d in \
+    "$top/$EOS_VENDOR_DIR" \
+    "$top/vendor/gms" \
+    "$top/vendor/extra" \
+    "$top/vendor/unbundled_google" \
+    "$top/vendor/google/${EOS_DEVICE}-images" \
+    "$top/device/google/$EOS_DEVICE"; do
+    [[ ! -d "$d" ]] || mtime_dirs+=("$d")
+done
+if (( ${#mtime_dirs[@]} > 0 )); then
+    python3 -I "$kit/tools/eos-image-audit.py" mtime-check "${mtime_dirs[@]}" \
+        || fail "pre-2020 mtimes in vendor/GMS/prebuilt trees break incremental Ninja (fix: python3 $kit/tools/eos-image-audit.py mtime-check --fix ${mtime_dirs[*]} and rebuild with EOS_INSTALLCLEAN=1)"
+fi
 # The phone whose make ran in this tree before this one, for the make's TIME line (prev=, lib.sh's
 # eos_step): a change of phone redoes the steps that depend on the product (API stubs, SystemUI's
 # ksp, and SystemUI and Settings when the other side of the HiLight split built last). Written

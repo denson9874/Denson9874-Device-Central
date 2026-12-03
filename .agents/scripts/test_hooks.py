@@ -67,6 +67,11 @@ class TestHookPreTool(unittest.TestCase):
         (self.main_repo / ".git").mkdir(parents=True)
         (self.main_repo / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
 
+        # Fake ROM manifest repo on feature branch
+        self.manifest_repo = self.td / "manifest"
+        (self.manifest_repo / ".git").mkdir(parents=True)
+        (self.manifest_repo / ".git" / "HEAD").write_text("ref: refs/heads/eos/cp4a\n", encoding="utf-8")
+
     def tearDown(self):
         self._td.cleanup()
 
@@ -179,6 +184,12 @@ class TestHookPreTool(unittest.TestCase):
             "fastboot -s SERIAL flash boot boot.img",
             "fastboot --slot a erase userdata",
             "adb -s SERIAL sideload ota.zip",
+            "adb -s 68120DLDV000T6 reboot",
+            "adb -s emulator-5584 -s 68120DLDV000T6 reboot",
+            "adb reboot",
+            "adb shell reboot",
+            "adb -s 68120DLDV000T6 shell svc power reboot",
+            "adb shell setprop sys.powerctl reboot",
             "eos-pack.sh --upload",
             "eos-pack.sh --testers",
             "bash -o pipefail expressiveos-cheetah/tools/eos-pack.sh --upload",
@@ -199,6 +210,9 @@ class TestHookPreTool(unittest.TestCase):
             "gh pr merge 169",
             "gh pr create --title foo --body bar",
             "gh pr create --title -d --body bar",
+            "gh pr create --draft -R foo/bar --title x --body y",
+            "gh pr create -d --title x --body y",
+            f"git -C {self.manifest_repo} commit -m bump",
         ]
         for cmd in ask_cmds:
             with self.subTest(cmd=cmd):
@@ -207,12 +221,13 @@ class TestHookPreTool(unittest.TestCase):
         allow_cmds = [
             "fastboot getvar is-userspace",
             "adb devices",
+            "adb -s emulator-5584 reboot",
+            "adb -s emulator-5584 shell reboot",
+            "ANDROID_SERIAL=emulator-5584 adb reboot",
             "eos-pack.sh",
             "eos-ota.sh",
             "eos-keys-move.sh check",
             "npm ci",
-            "gh pr create --draft -R foo/bar --title x --body y",
-            "gh pr create -d --title x --body y",
             "gh pr list",
             "git log --grep 'fastboot flash'",
         ]
@@ -425,6 +440,23 @@ class TestPostEditAndGateRelay(unittest.TestCase):
         msg = json.loads(out)["injectSteps"][0]["systemMessage"]["systemMessage"]
         for p in files:
             self.assertIn(p.name, msg)
+
+    def test_06_post_edit_shellcheck_follows_parent_source(self):
+        lib = self.td / "lib.sh"
+        lib.write_text("# shellcheck shell=bash\ntop=/tmp/tree\n", encoding="utf-8")
+        sub = self.td / "tools"
+        sub.mkdir()
+        script = sub / "demo.sh"
+        script.write_text(
+            "#!/usr/bin/env bash\n# shellcheck source=../lib.sh\nsource \"$(dirname \"$0\")/../lib.sh\"\necho \"$top\"\n",
+            encoding="utf-8",
+        )
+        rc, out, err = self._post(script)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(json.loads(out), {})
+        rc2, out2, _ = self._relay("PreInvocation")
+        self.assertEqual(rc2, 0)
+        self.assertEqual(json.loads(out2), {})
 
 
 if __name__ == "__main__":

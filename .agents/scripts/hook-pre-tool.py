@@ -927,6 +927,14 @@ def evaluate_segments(
 
         tokens, seg_timeout = unwrap_command(seg.tokens)
         has_timeout = inherited_timeout or seg_timeout
+        cmd_env = dict(env_vars)
+        if tokens:
+            for raw_tok in seg.tokens:
+                if raw_tok == tokens[0]:
+                    break
+                if re.match(r"^[A-Za-z_]\w*=", raw_tok):
+                    k, v = raw_tok.split("=", 1)
+                    cmd_env[k] = _expand_shell_vars(v, env_vars)
 
         if not tokens and seg.tokens:
             for raw_tok in seg.tokens:
@@ -1039,8 +1047,29 @@ def evaluate_segments(
                 elif cmd == "adb":
                     pos = parse_positionals(args, ADB_VAL_FLAGS)
                     sub = pos[0] if pos else ""
+                    last_serial = cmd_env.get("ANDROID_SERIAL", "")
+                    i = 0
+                    while i < len(args):
+                        if args[i] == "-s" and i + 1 < len(args):
+                            last_serial = args[i + 1]
+                            i += 2
+                            continue
+                        if args[i].startswith("-s") and len(args[i]) > 2:
+                            last_serial = args[i][2:]
+                        i += 1
+                    is_emulator = last_serial.startswith("emulator-")
+                    shell_cmd = " ".join(pos[1:]) if sub == "shell" else ""
+                    is_shell_reboot = bool(
+                        shell_cmd
+                        and re.search(
+                            r"(?:^|[;&|]\s*)(?:/system/bin/)?(?:reboot\b|svc\s+power\s+reboot\b|setprop\s+sys\.powerctl\b)",
+                            shell_cmd,
+                        )
+                    )
                     if sub in ("sideload", "disable-verity", "enable-verity", "reboot-bootloader"):
                         force_ask_hit = force_ask_hit or f"`adb {sub}` modifies device state; requires explicit user confirmation."
+                    elif (sub == "reboot" or is_shell_reboot) and not is_emulator:
+                        force_ask_hit = force_ask_hit or "`adb reboot` reboots a physical device; confirm user consent and attach `eos-flash-monitor.sh watch-boot` for live logcat capture."
                 elif cmd == "dd":
                     for a in args:
                         if a.startswith("of=/dev/"):
@@ -1094,6 +1123,8 @@ def evaluate_segments(
                     elif len(gh_pos) >= 2 and gh_pos[0] == "pr" and gh_pos[1] == "create":
                         if not _has_flag_skipping_vals(args, "--draft", "d", GH_PR_CREATE_VAL_FLAGS):
                             force_ask_hit = force_ask_hit or "`gh pr create` without `--draft` opens a ready-for-review PR; pass `--draft` first or confirm."
+                        else:
+                            force_ask_hit = force_ask_hit or "Confirm independent external adversarial validation (`claude-opus-5-5-high`, `VERDICT: GO`) completed before opening this PR."
 
                 # Git worktree, secret-staging, and protected-branch guards
                 if cmd == "git":
@@ -1113,6 +1144,10 @@ def evaluate_segments(
                         a in ("-d", "-D", "-m", "-M", "-f", "--delete", "--move", "--force") for a in sub_args
                     ):
                         return ("deny", f"Blocked mutating `git branch` in pinned workspace root ({PINNED_ROOT}).")
+                    if sub == "commit" and toplevel is not None and toplevel.name in ("manifest", "manifests", "android"):
+                        force_ask_hit = force_ask_hit or (
+                            "Committing to ROM manifest requires prior external adversarial validation (`claude-opus-5-5-high`, `VERDICT: GO`). Confirm."
+                        )
                     if sub == "reset" and "--hard" in sub_args:
                         force_ask_hit = force_ask_hit or "`git reset --hard` discards uncommitted changes; requires explicit confirmation."
                     if sub == "clean" and (_has_short_flag(sub_args, "f") or "--force" in sub_args):
