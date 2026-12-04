@@ -310,8 +310,15 @@ out)
             bad "ExpressiveLauncher.odex is only $osz B (expected >1 MiB for speed AOT; verify/quicken fallback?)"
         fi
     fi
-    # Two Home apps: Expressive Launcher and Pixel Launcher; AOSP's Launcher3 and Trebuchet stay out
+    # Detect non-GMS (Vanilla / microG) builds from product build.prop
+    build_has_gms=1
+    if [[ -f "$O/product/etc/build.prop" ]] && grep -qE '^ro\.expressiveos\.version=.*-(Vanilla|microG)$' "$O/product/etc/build.prop"; then
+        build_has_gms=0
+    fi
+    # Two Home apps on GMS builds (Expressive Launcher + Pixel Launcher); Expressive Launcher alone
+    # on Vanilla / microG builds. AOSP's Launcher3 and Trebuchet stay out.
     want_apps="system_ext/priv-app/ExpressiveLauncher system_ext/priv-app/NexusLauncherRelease"
+    [[ $build_has_gms = 1 ]] || want_apps="system_ext/priv-app/ExpressiveLauncher"
     hits=$(cd "$O" && find system system_ext product vendor -maxdepth 3 \( -path '*app/ExpressiveLauncher*' -o -path '*app/NexusLauncher*' \
         -o -path '*app/Launcher3*' -o -path '*app/Trebuchet*' -o -path '*app/Lawnchair*' -o -path '*app/QuickSearchBox*' \) -prune -print 2>/dev/null | LC_ALL=C sort | paste -sd' ' || true)
     if [[ "$hits" = "$want_apps" ]]; then
@@ -378,7 +385,11 @@ out)
         done
         [[ ${#tie[@]} = 0 ]] && pass "Expressive Launcher's Home activity (priority $el_pr) is the only enabled non-setup Home activity (Pixel Launcher disabled via $PIXEL_SYSCONFIG): default Home on a clean flash with no chooser" \
             || bad "enabled Home activities at Expressive Launcher's priority ($el_pr) or above: ${tie[*]} (a tie leaves the Home role empty and a clean flash shows a chooser)"
-        [[ "$pixel_home_off" = 1 || ${#others[@]} -gt 0 ]] || bad "Pixel Launcher's Home activity ($PIXEL_HOME) is missing, so the launcher switch has nothing to switch to"
+        if [[ $build_has_gms = 1 ]]; then
+            [[ "$pixel_home_off" = 1 || ${#others[@]} -gt 0 ]] || bad "Pixel Launcher's Home activity ($PIXEL_HOME) is missing, so the launcher switch has nothing to switch to"
+        else
+            info "non-GMS build: Pixel Launcher absent by design (Expressive Launcher is sole Home app)"
+        fi
         [[ ${#below[@]} = 0 ]] || info "other enabled Home activities below Expressive Launcher: ${below[*]}"
         if [[ ${#low[@]} != 0 ]]; then
             bad "setup wizard Home activities at or below Expressive Launcher's priority ($el_pr): ${low[*]} (setup would no longer come first on a clean flash)"

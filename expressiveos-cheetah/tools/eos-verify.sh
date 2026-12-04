@@ -101,8 +101,13 @@ checked() {   # checked <title> <regex> <command>...: run it quietly; its last l
 
 echo "== package"
 ver=$(prop ro.expressiveos.build.version)
-[[ "$ver" =~ ^ExpressiveOS-17\.[0-9]+-[0-9]{8}-$EOS_DEVICE-${EOS_VERSION//./\\.}-$EOS_BUILD_TYPE$ ]] \
-    || fail "ro.expressiveos.build.version is '$ver', not ExpressiveOS-17.x-<date>-$EOS_DEVICE-$EOS_VERSION-$EOS_BUILD_TYPE"
+eos_modver=$(prop ro.expressiveos.version)
+build_has_gms=1
+case "$eos_modver" in
+    *-Vanilla|*-microG) build_has_gms=0 ;;
+esac
+[[ "$ver" =~ ^ExpressiveOS-17\.[0-9]+-[0-9]{8}-$EOS_DEVICE-${EOS_VERSION//./\\.}(-Vanilla|-microG)?-$EOS_BUILD_TYPE$ ]] \
+    || fail "ro.expressiveos.build.version is '$ver', not ExpressiveOS-17.x-<date>-$EOS_DEVICE-${EOS_VERSION}[-Vanilla|-microG]-$EOS_BUILD_TYPE"
 if [[ $EOS_QUICK = 1 ]]; then
     # m droid packages nothing (eos-make.sh removed the last build's): any package or
     # target-files zip in out/ isn't this build's
@@ -181,7 +186,7 @@ echo "OK: the Updater reads denson9874/expressiveos_ota/main"
 # (EOS_SCONE_PATCH), and SystemUIGoogle's odex on /system_ext (EOS_SYSUI_ODEX=1)
 short() { local b=${1##*/} d=${1#"$kit"/}; printf '%s/%s\n' "${d%/*}" "${b%%-*}"; }   # patches/device_google_pantah/0004
 shipped=()
-if [[ -n ${EOS_SCONE_PATCH:-} ]]; then
+if [[ $build_has_gms = 1 && -n ${EOS_SCONE_PATCH:-} ]]; then
     sp=$(short "$EOS_SCONE_PATCH")
     [[ -f $kit/$EOS_SCONE_PATCH ]] || fail "no $EOS_SCONE_PATCH in the kit (devices/$EOS_DEVICE.conf's EOS_SCONE_PATCH)"
     scone=$(grep -m1 -oE 'SCONE-v[0-9]+' "$kit/$EOS_SCONE_PATCH" || true)
@@ -190,7 +195,9 @@ if [[ -n ${EOS_SCONE_PATCH:-} ]]; then
     shipped+=("SCONE installed")
 fi
 if [[ $EOS_SYSUI_ODEX = 1 ]]; then
-    if [[ ! -d $O/system_ext/priv-app/SystemUIGoogle/oat/arm64 ]]; then
+    sysui_pkg=SystemUIGoogle
+    [[ $build_has_gms = 1 ]] || sysui_pkg=SystemUI
+    if [[ ! -d $O/system_ext/priv-app/$sysui_pkg/oat/arm64 ]]; then
         # Named after the kit patch that keeps it there (pantah's 0007), the phone's own if it has one
         op="devices/$EOS_DEVICE.conf: EOS_SYSUI_ODEX=1"
         for d in "${dirs[@]}"; do
@@ -198,9 +205,9 @@ if [[ $EOS_SYSUI_ODEX = 1 ]]; then
                 if [[ -f $f ]]; then op=$(short "$f"); fi
             done
         done
-        fail "SystemUIGoogle's odex isn't on /system_ext ($op)"
+        fail "$sysui_pkg's odex isn't on /system_ext ($op)"
     fi
-    shipped+=("SystemUIGoogle odex on /system_ext")
+    shipped+=("$sysui_pkg odex on /system_ext")
 fi
 if (( ${#shipped[@]} > 0 )); then
     s=$(printf '%s, ' "${shipped[@]}")
@@ -491,7 +498,12 @@ echo "OK: one APK per package among the $r of $n APKs in app, priv-app and overl
 echo "== assembled image audit (mtime, blob parity, ELF closure, privapp-permissions, init rc)"
 audit_args=(all "$top/$O" --host-bin "$top/$H")
 [[ ! -d "$top/$EOS_VENDOR_DIR" ]] || audit_args+=(--vendor-dir "$top/$EOS_VENDOR_DIR")
-[[ ! -d "$top/vendor/gms" ]] || audit_args+=(--gms-dir "$top/vendor/gms")
+if [[ $build_has_gms = 1 ]]; then
+    [[ ! -d "$top/${EOS_VENDOR_DIR}-gms" ]] || audit_args+=(--vendor-dir "$top/${EOS_VENDOR_DIR}-gms")
+    [[ ! -d "$top/vendor/gms" ]] || audit_args+=(--gms-dir "$top/vendor/gms")
+else
+    echo "note: non-GMS build ($eos_modver): skipping vendor/gms and ${EOS_VENDOR_DIR}-gms blob-parity roots"
+fi
 [[ ! -f "$O/vendor.img" ]] || audit_args+=(--vendor-img "$top/$O/vendor.img")
 [[ ! -f "$kit/tools/elf-closure-allowlist.txt" ]] || audit_args+=(--allowlist-file "$kit/tools/elf-closure-allowlist.txt")
 checked "assembled image audit" 'IMAGE_AUDIT=OK' \
