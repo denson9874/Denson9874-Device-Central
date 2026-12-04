@@ -64,6 +64,7 @@ android_app_import {
         "Launcher3",
         "Launcher3Go",
         "Launcher3QuickStepGo",
+        "QuickSearchBox",
     ],
     required: [
         "privapp-permissions-dev.launcher.expressive.l3.xml",
