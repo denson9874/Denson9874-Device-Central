@@ -1,0 +1,4 @@
+# Scoped ELF DT_NEEDED allowlist for eos-image-audit.py
+# Format: <path_substring>:<libname.so>
+# Microdroid pVM payload library resolved inside VM guest, not Android userspace
+com.android.compos.:libvm_payload.so

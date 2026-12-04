@@ -43,7 +43,7 @@
 #   8. firmware (EOS_RADIO_MK) and the fastboot files the pack script reads (super_empty.img
 #      from out/, or with EOS_SUPER_EMPTY=factory from the newest factory image zip).
 set -euo pipefail
-done=0 T=''
+done=0 T='' kit='' top=''
 cleanup() {
     local rc=$?
     [[ -z "$T" ]] || rm -rf -- "$T"
@@ -487,6 +487,15 @@ r=$(wc -l < "$T/pkgs.txt")
 extra=
 [[ $k = 0 ]] || extra=", but for the $k known pairs above"
 echo "OK: one APK per package among the $r of $n APKs in app, priv-app and overlay that aapt2 read$extra"
+
+echo "== assembled image audit (mtime, blob parity, ELF closure, privapp-permissions, init rc)"
+audit_args=(all "$top/$O" --host-bin "$top/$H")
+[[ ! -d "$top/$EOS_VENDOR_DIR" ]] || audit_args+=(--vendor-dir "$top/$EOS_VENDOR_DIR")
+[[ ! -d "$top/vendor/gms" ]] || audit_args+=(--gms-dir "$top/vendor/gms")
+[[ ! -f "$O/vendor.img" ]] || audit_args+=(--vendor-img "$top/$O/vendor.img")
+[[ ! -f "$kit/tools/elf-closure-allowlist.txt" ]] || audit_args+=(--allowlist-file "$kit/tools/elf-closure-allowlist.txt")
+checked "assembled image audit" 'IMAGE_AUDIT=OK' \
+    python3 -I "$kit/tools/eos-image-audit.py" "${audit_args[@]}"
 
 echo "== branding"
 checked "the build branding check failed (patches/: Settings, Evolver, Updater...)" 'BRAND_CHECK=OK' \
