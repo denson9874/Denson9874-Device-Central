@@ -87,6 +87,24 @@ description: Audits, debugs, and hardens ExpressiveOS Android 17 (API 37) platfo
    - Parse `payload_properties.txt` with `sed -n 's/^FILE_HASH=//p'` (never `awk -F=`, which strips base64 `=` padding and causes `kPayloadHashMismatchError`).
    - Always pass `</dev/null` to `adb shell` calls inside shell heredocs so `adb` does not consume remaining script lines.
    - Before writing inactive A/B partitions with `dd`, call `blockdev --setrw <device>` once per block device.
+4. **Release-Sprint AVD Boot Gate (`eos_emu_arm64` -> Apple Silicon Mac -> Payload G1/G2/G3 -> Physical Flash)**:
+   - **Step 1 — Build AVD target on `voltage-build`:** `source build/envsetup.sh && lunch eos_emu_arm64-<release>-userdebug && m -j16 droid`. Never try to boot `arm64` images on `voltage-build` (`prebuilts/android-emulator/linux-x86_64/emulator` v37.2.1.0 hard-fails with `FATAL | QEMU2 emulator does not support arm64 CPU architecture`).
+   - **Step 2 — Transfer to Apple Silicon Mac (`darwin-aarch64`):**
+     - Compress `out/target/product/emu64a/system-qemu.img` with `zstd -T0 -3` and fetch to `~/ExpressiveOS-flash/eos-emu-arm64-<tag>/` via SSH `rsync` (or if SSH port 22 is blocked, request explicit consent for a one-shot temporary R2 presigned URL and immediately run `rclone deletefile` + `rclone lsf` empty verification once SHA-256 matches). Include `VerifiedBootParams.textproto` and `build.prop` (plus `kernel-ranchu`, `ramdisk-qemu.img`, `vendor-qemu.img`, `encryptionkey.img` on initial setup).
+     - Verify `shasum -a 256` before and after decompression (`zstd -d -f -o ...`; never shell `>` redirect into `~/ExpressiveOS-flash/`).
+   - **Step 3 — Boot & verify off-device:**
+     - Run `EOS_ADB_BIN="$HOME/Library/Android/sdk/platform-tools/adb" perl -e 'alarm 420; exec @ARGV' -- expressiveos-cheetah/tools/eos-emu-boot-gate.sh ~/ExpressiveOS-flash/eos-emu-arm64-<tag> /tmp/eos-emu-<tag>-runN`.
+     - Require `exit 0` and `EMU_BOOT_GATE=OK` (`sys.boot_completed=1`, stable `boot_id`, `ss_starts=1`, `0` critical/RescueParty/Watchdog crashes, `SystemUIService` + launcher alive).
+   - **Step 4 — Build target device OTA & verify payload truth (`G1` / `G2` / `G3`) before flashing:**
+     - Run `eos-make.sh`, `eos-verify.sh`, and `eos-image-audit.py all` (`MAKE_EXIT=0`, `IMAGE_AUDIT=OK`, `BRAND_CHECK=OK`).
+     - **G2 (AVB chain on payload):** Extract ALL partitions from `payload.bin` with `ota_extractor --payload=... --output_dir=...` (do not pass a partial `--partitions` list that omits `system_dlkm`) and run `avbtool verify_image --image vbmeta.img --follow_chain_partitions` -> require `exit 0`.
+     - **G1 (Payload DEX content proof):** Extract `system.img` and `system_ext.img` via `fsck.erofs --extract` (note SAR layout: `services.jar` is at `ext_system/system/framework/services.jar`, while `system_ext` mounts at `ext_system_ext/`) and verify every sprint fix is present in `dexdump -d` bytecode (never rely on loose `out/` timestamps alone).
+     - **G3 (Unique Mac OTA filename & parity):** Download to `~/ExpressiveOS-flash/<ota-name>-<sha8>.zip` (never overwrite same-date zips in place) and verify exact byte size (`stat -f %z`) and `shasum -a 256`.
+   - **Step 5 — Monitored physical flash (after explicit user consent):**
+     - Push & verify on-device SHA-256: `EOS_ADB_BIN="$HOME/Library/Android/sdk/platform-tools/adb" eos-flash-monitor.sh verify-push --prune-old <serial> <local-sha8.zip> /sdcard/Download`.
+     - Arm `EOS_ADB_BIN="$HOME/Library/Android/sdk/platform-tools/adb" EOS_FLASH_SETTLE_SEC=15 eos-flash-monitor.sh watch-boot <serial> <expected-slot> 900 /tmp/eos-<device>-boot-<sha8>` **before** starting Local Updater install / reboot so `PRE_BOOT_ID` is captured and live `adb logcat -b all` + `crash` attaches at `t=0s`.
+     - Require `FLASH_MONITOR=OK`, `LAUNCHER_CHECK=OK` (`launcher-check.sh device`), `ss_starts=1`, and `0` crash buffer lines.
+   - **Explicit AVD coverage boundary (never overclaim):** `eos_emu_arm64` (`userdebug`, goldfish HALs) proves `system_server`, `SystemUI`, `LMOFreeform`, `SceneContainerFlag`, and launcher boot paths. It does **not** prove Pixel vendor HALs (`audioserver`/`parserservice`), `vbmeta`/bootloader updates, KSU/Zygisk modules, or hardware AOD/UDFPS/IMS/Wi-Fi.
 
 ---
 
