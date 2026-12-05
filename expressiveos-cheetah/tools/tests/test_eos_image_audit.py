@@ -519,6 +519,98 @@ class TestEosImageAudit(unittest.TestCase):
             write_bytes(os.path.join(vdir, 'proprietary', 'system_ext', 'lib64', 'libgone.so'), b'missing-gone')
             self.assertFalse(MOD.cmd_blob_parity(out, [vdir]))
 
+    def test_privapp_check_honors_max_sdk_version(self):
+        with tempfile.TemporaryDirectory() as td:
+            out = os.path.join(td, 'out')
+            hbin = os.path.join(td, 'host_bin')
+            os.makedirs(hbin, exist_ok=True)
+            write_bytes(os.path.join(out, 'system', 'build.prop'), b'ro.build.version.sdk=37\n')
+            write_bytes(os.path.join(out, 'system', 'framework', 'framework-res.apk'), b'PK\x05\x06' + b'\x00' * 18)
+            write_bytes(os.path.join(out, 'product', 'priv-app', 'Tether', 'Tether.apk'), b'PK\x05\x06' + b'\x00' * 18)
+
+            mock_aapt2 = os.path.join(hbin, 'aapt2')
+            with open(mock_aapt2, 'w', encoding='utf-8') as f:
+                f.write(
+                    '#!/usr/bin/env python3\n'
+                    'import sys\n'
+                    'apk = sys.argv[-1]\n'
+                    'if sys.argv[1:3] == ["dump", "xmltree"]:\n'
+                    '    print("E: permission (line=10)")\n'
+                    '    print("  A: http://schemas.android.com/apk/res/android:name(0x01010003)=\\"android.permission.CONNECTIVITY_INTERNAL\\"")\n'
+                    '    print("  A: http://schemas.android.com/apk/res/android:protectionLevel(0x01010009)=(type 0x11)0x12")\n'
+                    '    print("E: permission (line=20)")\n'
+                    '    print("  A: http://schemas.android.com/apk/res/android:name(0x01010003)=\\"android.permission.TETHER_PRIVILEGED\\"")\n'
+                    '    print("  A: http://schemas.android.com/apk/res/android:protectionLevel(0x01010009)=(type 0x11)0x12")\n'
+                    'elif sys.argv[1:3] == ["dump", "packagename"]:\n'
+                    '    print("com.google.android.tetheringentitlement")\n'
+                    'elif sys.argv[1:3] == ["dump", "permissions"]:\n'
+                    '    print("uses-permission: name=\'android.permission.CONNECTIVITY_INTERNAL\' maxSdkVersion=\'29\'")\n'
+                    '    if "Active" in apk:\n'
+                    '        print("uses-permission: name=\'android.permission.TETHER_PRIVILEGED\' maxSdkVersion=\'37\'")\n'
+                    '    else:\n'
+                    '        print("uses-permission: name=\'android.permission.TETHER_PRIVILEGED\'")\n'
+                )
+            os.chmod(mock_aapt2, os.stat(mock_aapt2).st_mode | stat.S_IXUSR)
+
+            # TETHER_PRIVILEGED is allowlisted, while expired maxSdkVersion='29' is skipped on SDK 37
+            write_bytes(
+                os.path.join(out, 'product', 'etc', 'permissions', 'privapp.xml'),
+                b'<permissions><privapp-permissions package="com.google.android.tetheringentitlement">'
+                b'<permission name="android.permission.TETHER_PRIVILEGED"/>'
+                b'</privapp-permissions></permissions>',
+            )
+            self.assertTrue(MOD.cmd_privapp_check(out, host_bin=hbin, min_fw_perms=1))
+
+            # Permission still active at SDK 37 (maxSdkVersion='37') MUST FAIL if missing from allowlist
+            write_bytes(
+                os.path.join(out, 'product', 'priv-app', 'Active', 'Active.apk'),
+                b'PK\x05\x06' + b'\x00' * 18,
+            )
+            write_bytes(
+                os.path.join(out, 'product', 'etc', 'permissions', 'privapp.xml'),
+                b'<permissions><privapp-permissions package="com.google.android.tetheringentitlement">'
+                b'<permission name="android.permission.NORMAL"/>'
+                b'</privapp-permissions></permissions>',
+            )
+            self.assertFalse(MOD.cmd_privapp_check(out, host_bin=hbin, min_fw_perms=1))
+
+    def test_blob_parity_skips_with_gms_gated_mk_and_bp_on_non_gms(self):
+        with tempfile.TemporaryDirectory() as td:
+            vdir = os.path.join(td, 'vendor_cheetah')
+            out = os.path.join(td, 'out')
+
+            write_bytes(os.path.join(out, 'product', 'etc', 'build.prop'), b'ro.expressiveos.version=2.0-microG\n')
+            write_bytes(os.path.join(out, 'system_ext', 'lib64', 'libactive.so'), b'active-lib')
+
+            write_bytes(
+                os.path.join(vdir, 'cheetah-vendor.mk'),
+                b'PRODUCT_COPY_FILES += vendor/google/cheetah/proprietary/system_ext/lib64/libactive.so:$(TARGET_COPY_OUT_SYSTEM_EXT)/lib64/libactive.so\n'
+                b'ifeq ($(WITH_GMS),true)\n'
+                b'PRODUCT_COPY_FILES += vendor/google/cheetah/proprietary/system_ext/etc/permissions/hotword.xml:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/permissions/hotword.xml\n'
+                b'PRODUCT_PACKAGES += \\\n'
+                b'    NowPlayingPrebuilt\n'
+                b'endif\n',
+            )
+            write_bytes(
+                os.path.join(vdir, 'Android.bp'),
+                b'android_app_import {\n'
+                b'    name: "NowPlayingPrebuilt",\n'
+                b'    apk: "proprietary/product/app/NowPlayingPrebuilt/NowPlayingPrebuilt.apk",\n'
+                b'}\n',
+            )
+            write_bytes(os.path.join(vdir, 'proprietary', 'system_ext', 'lib64', 'libactive.so'), b'active-lib')
+            write_bytes(os.path.join(vdir, 'proprietary', 'system_ext', 'etc', 'permissions', 'hotword.xml'), b'<permissions/>')
+            write_bytes(os.path.join(vdir, 'proprietary', 'product', 'app', 'NowPlayingPrebuilt', 'NowPlayingPrebuilt.apk'), b'apk')
+
+            # Auto-detected microG (and explicit with_gms=False) skips GMS-gated rules cleanly
+            self.assertTrue(MOD.cmd_blob_parity(out, [vdir]))
+            self.assertTrue(MOD.cmd_blob_parity(out, [vdir], with_gms=False))
+
+            # Explicit with_gms=True (or GApps build.prop) MUST still fail when GMS files are absent
+            self.assertFalse(MOD.cmd_blob_parity(out, [vdir], with_gms=True))
+            write_bytes(os.path.join(out, 'product', 'etc', 'build.prop'), b'ro.expressiveos.version=2.0\n')
+            self.assertFalse(MOD.cmd_blob_parity(out, [vdir]))
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -503,6 +503,7 @@ if [[ $build_has_gms = 1 ]]; then
     [[ ! -d "$top/vendor/gms" ]] || audit_args+=(--gms-dir "$top/vendor/gms")
 else
     echo "note: non-GMS build ($eos_modver): skipping vendor/gms and ${EOS_VENDOR_DIR}-gms blob-parity roots"
+    audit_args+=(--without-gms)
 fi
 [[ ! -f "$O/vendor.img" ]] || audit_args+=(--vendor-img "$top/$O/vendor.img")
 [[ ! -f "$kit/tools/elf-closure-allowlist.txt" ]] || audit_args+=(--allowlist-file "$kit/tools/elf-closure-allowlist.txt")
