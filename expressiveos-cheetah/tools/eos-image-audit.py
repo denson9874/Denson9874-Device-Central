@@ -396,9 +396,27 @@ def _strip_bp_comments(text):
     )
 
 
-def _strip_mk_comments(text):
-    out_lines = []
+def _parse_mk_with_gms(text, with_gms=True):
+    """Strip comments and optionally filter `ifeq ($(WITH_GMS),true)` blocks.
+
+    Returns `(active_text, excluded_names)` where `excluded_names` holds module
+    or file identifiers only referenced inside the excluded GMS blocks.
+    """
+    active_lines = []
+    excluded_lines = []
     in_comment = False
+    # Stack entries: (is_with_gms_cond, true_branch_active, currently_active)
+    cond_stack = []
+
+    def all_active():
+        return all(item[2] for item in cond_stack)
+
+    def push_line(line):
+        if all_active():
+            active_lines.append(line)
+        else:
+            excluded_lines.append(line)
+
     for ln in text.splitlines():
         if in_comment:
             in_comment = ln.rstrip().endswith('\\')
@@ -407,13 +425,138 @@ def _strip_mk_comments(text):
         if stripped.startswith('#'):
             in_comment = ln.rstrip().endswith('\\')
             continue
-        out_lines.append(re.sub(r'#.*', '', ln))
-    return '\n'.join(out_lines)
+        clean = re.sub(r'#.*', '', ln)
+        s = clean.strip()
+
+        if re.match(r'^(ifeq|ifneq|ifdef|ifndef)\b', s):
+            if not with_gms and re.match(r'^ifeq\s*\(\s*\$\(WITH_GMS\)\s*,\s*true\s*\)\s*$', s):
+                cond_stack.append((True, False, False))
+            elif not with_gms and re.match(r'^ifneq\s*\(\s*\$\(WITH_GMS\)\s*,\s*true\s*\)\s*$', s):
+                cond_stack.append((True, True, True))
+            else:
+                # Unknown Make conditional: keep both branches visible as before.
+                cond_stack.append((False, True, True))
+            push_line(clean)
+            continue
+
+        if re.match(r'^else\b', s) and cond_stack:
+            is_gms, true_active, _ = cond_stack[-1]
+            # Bare `else` flips a known WITH_GMS conditional; treat chained `else if*` as neutral.
+            if is_gms and s == 'else':
+                cond_stack[-1] = (True, true_active, not true_active)
+            else:
+                cond_stack[-1] = (False, True, True)
+            push_line(clean)
+            continue
+
+        if s == 'endif' and cond_stack:
+            push_line(clean)
+            cond_stack.pop()
+            continue
+
+        push_line(clean)
+
+    active_text = '\n'.join(active_lines)
+    if with_gms or not excluded_lines:
+        return active_text, set()
+
+    excl_tokens = set(re.findall(r'\b([A-Za-z][A-Za-z0-9_.-]{2,})\b', '\n'.join(excluded_lines)))
+    active_tokens = set(re.findall(r'\b([A-Za-z][A-Za-z0-9_.-]{2,})\b', active_text))
+    return active_text, (excl_tokens - active_tokens)
 
 
-def _load_vendor_build_rules_text(vdir):
+def _strip_bp_named_modules(bp_text, excluded_names):
+    """Remove top-level Soong module stanzas whose `name: \"...\"` is in excluded_names."""
+    if not excluded_names:
+        return bp_text
+    out = []
+    i = 0
+    n = len(bp_text)
+    in_str = False
+    while i < n:
+        ch = bp_text[i]
+        if in_str:
+            out.append(ch)
+            if ch == '\\' and i + 1 < n:
+                out.append(bp_text[i + 1])
+                i += 2
+                continue
+            if ch == '"':
+                in_str = False
+            i += 1
+            continue
+        if ch == '"':
+            in_str = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == '{':
+            # Walk backward to start of current top-level module header (`module_type {`)
+            joined = ''.join(out)
+            last_nl = joined.rfind('\n')
+            header_start = last_nl + 1 if last_nl != -1 else 0
+            # Capture balanced `{ ... }` respecting string literals
+            depth = 1
+            j = i + 1
+            b_str = False
+            while j < n and depth > 0:
+                c = bp_text[j]
+                if b_str:
+                    if c == '\\' and j + 1 < n:
+                        j += 2
+                        continue
+                    if c == '"':
+                        b_str = False
+                else:
+                    if c == '"':
+                        b_str = True
+                    elif c == '{':
+                        depth += 1
+                    elif c == '}':
+                        depth -= 1
+                j += 1
+            stanza = bp_text[i:j]
+            nm = re.search(r'\bname\s*:\s*"([^"]+)"', stanza)
+            if nm and nm.group(1) in excluded_names:
+                out = list(joined[:header_start])
+                i = j
+                continue
+            out.append(stanza)
+            i = j
+            continue
+        out.append(ch)
+        i += 1
+    return ''.join(out)
+
+
+def _detect_with_gms(product_out, gms_dir=None, explicit=None):
+    """Determine whether the audited product_out is a GMS build."""
+    if explicit is not None:
+        return explicit
+    if gms_dir:
+        return True
+    for bp_rel in (('product', 'etc', 'build.prop'), ('system', 'build.prop')):
+        fp = os.path.join(product_out, *bp_rel)
+        if not os.path.isfile(fp):
+            continue
+        try:
+            with open(fp, encoding='utf-8', errors='replace') as f:
+                for line in f:
+                    if line.startswith('ro.expressiveos.version='):
+                        ver = line.split('=', 1)[1].strip()
+                        if ver.endswith(('-microG', '-Vanilla')):
+                            return False
+                        return True
+        except OSError:
+            pass
+    return True
+
+
+def _load_vendor_build_rules_text(vdir, with_gms=True):
     """Collect active (uncommented) *.mk and *.bp rule text inside a vendor dir."""
-    chunks = []
+    mk_chunks = []
+    bp_texts = []
+    excluded_names = set()
     has_rules = False
     for dp, dnames, fnames in os.walk(vdir):
         dnames[:] = sorted(d for d in dnames if d != '.git')
@@ -428,13 +571,17 @@ def _load_vendor_build_rules_text(vdir):
             except OSError:
                 continue
             if fn.endswith('.bp'):
-                chunks.append(_strip_bp_comments(text))
+                bp_texts.append(_strip_bp_comments(text))
             else:
-                chunks.append(_strip_mk_comments(text))
-    return has_rules, '\n'.join(chunks)
+                active_mk, excl = _parse_mk_with_gms(text, with_gms=with_gms)
+                mk_chunks.append(active_mk)
+                excluded_names.update(excl)
+    if not with_gms and excluded_names:
+        bp_texts = [_strip_bp_named_modules(bp, excluded_names) for bp in bp_texts]
+    return has_rules, '\n'.join(mk_chunks + bp_texts)
 
 
-def cmd_blob_parity(product_out, vendor_dirs, gms_dir=None, strict_missing=True, allow_missing=None):
+def cmd_blob_parity(product_out, vendor_dirs, gms_dir=None, strict_missing=True, allow_missing=None, with_gms=None):
     """Compare SHA-256 (or non-META-INF payload for re-signed APKs) against product_out.
 
     Covers:
@@ -464,12 +611,13 @@ def cmd_blob_parity(product_out, vendor_dirs, gms_dir=None, strict_missing=True,
                 return
         mismatches.append((src, dst, s_sha[:12], d_sha[:12]))
 
+    effective_with_gms = _detect_with_gms(product_out, gms_dir=gms_dir, explicit=with_gms)
     for vdir in vendor_dirs:
         prop = os.path.join(vdir, 'proprietary') if os.path.isdir(os.path.join(vdir, 'proprietary')) else vdir
         if not os.path.isdir(prop):
             zero_roots.append(f'vendor-dir missing: {vdir}')
             continue
-        has_build_rules, build_rules_text = _load_vendor_build_rules_text(vdir)
+        has_build_rules, build_rules_text = _load_vendor_build_rules_text(vdir, with_gms=effective_with_gms)
         root_checked_before = checked
         for part in PARTITIONS:
             src_part = os.path.join(prop, part)
@@ -1036,7 +1184,35 @@ def _parse_framework_priv_perms(aapt2, fw_apk):
     return priv_perms
 
 
-def _apk_pkg_and_uses_perms(aapt2, apk):
+def _detect_platform_sdk(product_out, aapt2=None, fw_apk=None):
+    """Return integer platform SDK level from system/build.prop or framework-res.apk, else None."""
+    sys_bp = os.path.join(product_out, 'system', 'build.prop')
+    if os.path.isfile(sys_bp):
+        try:
+            with open(sys_bp, encoding='utf-8', errors='replace') as f:
+                for line in f:
+                    if line.startswith('ro.build.version.sdk='):
+                        val = line.split('=', 1)[1].strip()
+                        if val.isdigit():
+                            return int(val)
+        except OSError:
+            pass
+    if aapt2 and fw_apk and os.path.isfile(fw_apk):
+        try:
+            r = subprocess.run(
+                [aapt2, 'dump', 'badging', fw_apk],
+                capture_output=True, text=True, timeout=AAPT2_TIMEOUT_SEC,
+            )
+            if r.returncode == 0:
+                m = re.search(r"platformBuildVersionCode='(\d+)'", r.stdout)
+                if m:
+                    return int(m.group(1))
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    return None
+
+
+def _apk_pkg_and_uses_perms(aapt2, apk, platform_sdk=None):
     """Return (pkg, uses_set, error_str). Never silently swallows aapt2 failures."""
     try:
         r_pkg = subprocess.run(
@@ -1061,8 +1237,16 @@ def _apk_pkg_and_uses_perms(aapt2, apk):
     uses = set()
     for line in r_perm.stdout.splitlines():
         m = re.search(r"uses-permission(?:-sdk-23)?: name='([^']+)'", line)
-        if m:
-            uses.add(m.group(1))
+        if not m:
+            continue
+        if platform_sdk is not None:
+            m_max = re.search(r"maxSdkVersion='(\d+)'", line)
+            if m_max and int(m_max.group(1)) < platform_sdk:
+                continue
+            m_min = re.search(r"minSdkVersion='(\d+)'", line)
+            if m_min and int(m_min.group(1)) > platform_sdk:
+                continue
+        uses.add(m.group(1))
     return pkg, uses, ''
 
 
@@ -1090,6 +1274,8 @@ def cmd_privapp_check(product_out, host_bin=None, vendor_img=None, min_fw_perms=
             file=sys.stderr,
         )
         return False
+
+    platform_sdk = _detect_platform_sdk(product_out, aapt2=aapt2, fw_apk=fw_apk)
 
     tmpdir = tempfile.mkdtemp(prefix='eos_privapp_audit_')
     try:
@@ -1158,7 +1344,7 @@ def cmd_privapp_check(product_out, host_bin=None, vendor_img=None, min_fw_perms=
                         continue
                     apk = os.path.join(dp, fn)
                     priv_apk_count += 1
-                    pkg, uses, err = _apk_pkg_and_uses_perms(aapt2, apk)
+                    pkg, uses, err = _apk_pkg_and_uses_perms(aapt2, apk, platform_sdk=platform_sdk)
                     if err or not pkg:
                         aapt_errors.append(err or f'empty package name for {apk}')
                         continue
@@ -1277,6 +1463,9 @@ def main(argv=None):
     p_bp.add_argument('--gms-dir', default=None, help='vendor/gms directory')
     p_bp.add_argument('--no-strict-missing', action='store_true', help='Do not fail when vendor-dir files are absent in product_out')
     p_bp.add_argument('--allow-missing', action='append', default=[], help='Glob/path under <part>/ allowed to be absent in product_out')
+    bp_gms = p_bp.add_mutually_exclusive_group()
+    bp_gms.add_argument('--with-gms', dest='with_gms', action='store_const', const=True, default=None, help='Audit as WITH_GMS=true')
+    bp_gms.add_argument('--without-gms', dest='with_gms', action='store_const', const=False, default=None, help='Audit as non-GMS (WITH_GMS=false)')
 
     p_elf = sub.add_parser('elf-closure', help='Verify DT_NEEDED closure across all ELFs in product_out')
     p_elf.add_argument('product_out')
@@ -1308,6 +1497,9 @@ def main(argv=None):
     p_all.add_argument('--allow-missing', action='append', default=[])
     p_all.add_argument('--min-fw-perms', type=int, default=200)
     p_all.add_argument('--skip-init-rc', action='store_true')
+    all_gms = p_all.add_mutually_exclusive_group()
+    all_gms.add_argument('--with-gms', dest='with_gms', action='store_const', const=True, default=None, help='Audit as WITH_GMS=true')
+    all_gms.add_argument('--without-gms', dest='with_gms', action='store_const', const=False, default=None, help='Audit as non-GMS (WITH_GMS=false)')
 
     args = ap.parse_args(argv)
     ok = True
@@ -1318,6 +1510,7 @@ def main(argv=None):
             args.product_out, args.vendor_dir, args.gms_dir,
             strict_missing=not args.no_strict_missing,
             allow_missing=args.allow_missing,
+            with_gms=args.with_gms,
         )
     elif args.cmd == 'elf-closure':
         ok = cmd_elf_closure(args.product_out, args.host_bin, args.vendor_img, args.allow_lib, args.allowlist_file)
@@ -1333,6 +1526,7 @@ def main(argv=None):
                 args.product_out, args.vendor_dir, args.gms_dir,
                 strict_missing=not args.no_strict_missing,
                 allow_missing=args.allow_missing,
+                with_gms=args.with_gms,
             ) and ok
         ok = cmd_elf_closure(args.product_out, args.host_bin, args.vendor_img, args.allow_lib, args.allowlist_file) and ok
         ok = cmd_privapp_check(args.product_out, args.host_bin, args.vendor_img, args.min_fw_perms) and ok
