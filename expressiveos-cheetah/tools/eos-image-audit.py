@@ -581,6 +581,22 @@ def _load_vendor_build_rules_text(vdir, with_gms=True):
     return has_rules, '\n'.join(mk_chunks + bp_texts)
 
 
+def _is_referenced_in_vendor_rules(fn, rel, has_build_rules, build_rules_text):
+    """Return True if a proprietary file is referenced by active .mk/.bp rules (or if no rules exist)."""
+    if not has_build_rules:
+        return True
+    if rel in build_rules_text:
+        return True
+    fn_pat = rf'(?<![A-Za-z0-9_.-]){re.escape(fn)}(?![A-Za-z0-9_.-])'
+    if re.search(fn_pat, build_rules_text) is not None:
+        return True
+    if fn.endswith(('.apk', '.jar', '.apex')):
+        stem = os.path.splitext(fn)[0]
+        if re.search(rf'\b{re.escape(stem)}\b', build_rules_text) is not None:
+            return True
+    return False
+
+
 def cmd_blob_parity(product_out, vendor_dirs, gms_dir=None, strict_missing=True, allow_missing=None, with_gms=None):
     """Compare SHA-256 (or non-META-INF payload for re-signed APKs) against product_out.
 
@@ -637,19 +653,18 @@ def cmd_blob_parity(product_out, vendor_dirs, gms_dir=None, strict_missing=True,
                     if not os.path.isfile(dst):
                         part_rel = f'{part}/{rel}'
                         if strict_missing and not _is_allow_missing(part_rel, allow_pats):
-                            stem = os.path.splitext(fn)[0]
-                            fn_pat = rf'(?<![A-Za-z0-9_.-]){re.escape(fn)}(?![A-Za-z0-9_.-])'
-                            referenced = (
-                                not has_build_rules
-                                or rel in build_rules_text
-                                or re.search(fn_pat, build_rules_text) is not None
-                                or (
-                                    fn.endswith(('.apk', '.jar', '.apex'))
-                                    and re.search(rf'\b{re.escape(stem)}\b', build_rules_text) is not None
-                                )
-                            )
-                            if referenced:
+                            if _is_referenced_in_vendor_rules(fn, rel, has_build_rules, build_rules_text):
                                 missing_vendor.append((src, dst))
+                        continue
+                    if (
+                        gms_dir
+                        and has_build_rules
+                        and not _is_referenced_in_vendor_rules(fn, rel, has_build_rules, build_rules_text)
+                        and os.path.isfile(os.path.join(gms_dir, part, 'blobs', rel))
+                    ):
+                        # Unreferenced file in vendor_dir/proprietary overlapped by vendor/gms/<part>/blobs
+                        # (e.g. cheetah/husky product/etc/sysconfig/google-hiddenapi-package-whitelist.xml):
+                        # defer parity check to the gms_dir pass below so dst is verified against vendor/gms.
                         continue
                     vendor_checked_dsts.add(os.path.abspath(dst))
                     compare_files(src, dst)
