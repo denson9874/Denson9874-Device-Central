@@ -95,7 +95,7 @@ checked() {   # checked <title> <regex> <command>...: run it quietly; its last l
     local title=$1 want=$2
     shift 2
     "$@" > "$T/sub.log" 2>&1 || true
-    tail -1 "$T/sub.log" | grep -qxE -- "$want" || { grep -E '^(FAIL|WARNING)' "$T/sub.log" >&2 || tail -5 "$T/sub.log" >&2; fail "$title"; }
+    tail -1 "$T/sub.log" | grep -qxE -- "$want" || { grep -E '^(FAIL|WARNING|  )' "$T/sub.log" >&2 || tail -5 "$T/sub.log" >&2; fail "$title"; }
     grep -E '^(OK|PASS|UNPINNED|WARNING|note)' "$T/sub.log" || true
 }
 
@@ -505,7 +505,9 @@ else
     echo "note: non-GMS build ($eos_modver): skipping vendor/gms and ${EOS_VENDOR_DIR}-gms blob-parity roots"
     audit_args+=(--without-gms)
 fi
-[[ ! -f "$O/vendor.img" ]] || audit_args+=(--vendor-img "$top/$O/vendor.img")
+# Only pass --vendor-img for prebuilt stock EROFS vendor images (EOS_FIRMWARE_MODE=images on Pixel 11);
+# source-built vendor trees (cheetah/husky) assemble $O/vendor directly and pack sparse ext4 vendor.img.
+[[ $EOS_FIRMWARE_MODE != images || ! -f "$O/vendor.img" ]] || audit_args+=(--vendor-img "$top/$O/vendor.img")
 [[ ! -f "$kit/tools/elf-closure-allowlist.txt" ]] || audit_args+=(--allowlist-file "$kit/tools/elf-closure-allowlist.txt")
 checked "assembled image audit" 'IMAGE_AUDIT=OK' \
     python3 -I "$kit/tools/eos-image-audit.py" "${audit_args[@]}"

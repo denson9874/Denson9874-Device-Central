@@ -611,6 +611,35 @@ class TestEosImageAudit(unittest.TestCase):
             write_bytes(os.path.join(out, 'product', 'etc', 'build.prop'), b'ro.expressiveos.version=2.0\n')
             self.assertFalse(MOD.cmd_blob_parity(out, [vdir]))
 
+    def test_blob_parity_defers_unreferenced_vendor_blob_to_gms_overlap(self):
+        """Unreferenced vendor_dir file overlapped by vendor/gms/<part>/blobs must verify against vendor/gms."""
+        with tempfile.TemporaryDirectory() as td:
+            vdir = os.path.join(td, 'vendor_cheetah')
+            gms = os.path.join(td, 'vendor_gms')
+            out = os.path.join(td, 'out')
+
+            write_bytes(
+                os.path.join(vdir, 'cheetah-vendor.mk'),
+                b'PRODUCT_COPY_FILES += vendor/google/cheetah/proprietary/vendor/lib64/libfoo.so:$(TARGET_COPY_OUT_VENDOR)/lib64/libfoo.so\n',
+            )
+            write_bytes(os.path.join(vdir, 'proprietary', 'vendor', 'lib64', 'libfoo.so'), b'vendor-foo')
+            write_bytes(os.path.join(out, 'vendor', 'lib64', 'libfoo.so'), b'vendor-foo')
+
+            # Unreferenced leftover in vendor/google/cheetah/proprietary overlapped by vendor/gms/product/blobs
+            unreferenced_v = os.path.join(vdir, 'proprietary', 'product', 'etc', 'sysconfig', 'google-hiddenapi-package-whitelist.xml')
+            gms_blob = os.path.join(gms, 'product', 'blobs', 'etc', 'sysconfig', 'google-hiddenapi-package-whitelist.xml')
+            dst_blob = os.path.join(out, 'product', 'etc', 'sysconfig', 'google-hiddenapi-package-whitelist.xml')
+            write_bytes(unreferenced_v, b'<config><old/></config>')
+            write_bytes(gms_blob, b'<config><mosey/></config>')
+            write_bytes(dst_blob, b'<config><mosey/></config>')
+
+            # Passes because dst matches vendor/gms
+            self.assertTrue(MOD.cmd_blob_parity(out, [vdir], gms))
+
+            # Still fails if dst is stale and differs from vendor/gms!
+            write_bytes(dst_blob, b'<config><stale/></config>')
+            self.assertFalse(MOD.cmd_blob_parity(out, [vdir], gms))
+
 
 if __name__ == '__main__':
     unittest.main()
