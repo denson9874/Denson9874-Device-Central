@@ -99,12 +99,15 @@ eos_releases_paths() {   # sets DEST and want for EOS_DEVICE's releases (EOS_REL
     [[ /$root/ != */../* && $root != -* ]] || fail "EOS_RELEASES_DIR ($root) isn't a plain folder path"
     [[ $root = /* ]] || root=$HOME/$root
     root=${root%/}
+    # shellcheck disable=SC2034
     DEST=$root/expressiveos-$EOS_DEVICE
     if [[ $root == "$HOME"/* ]]; then
+        # shellcheck disable=SC2034
         want=$hr/${root#"$HOME"/}/expressiveos-$EOS_DEVICE
     else
         p=$(dirname -- "$root")
         [[ -d $p ]] || fail "parent of EOS_RELEASES_DIR ($p) does not exist"
+        # shellcheck disable=SC2034
         want=$(cd "$p" && pwd -P)/${root##*/}/expressiveos-$EOS_DEVICE
     fi
 }
@@ -332,13 +335,16 @@ clean_env() {   # drop what a shell set up for another tree: soong_ui and envset
 }
 
 dump_vars() {   # dump_vars <var>...: VAR='value' lines for EOS_LUNCH, without lunch
-    local product=${EOS_LUNCH%%-*} rest=${EOS_LUNCH#*-}
+    local product=${EOS_LUNCH%%-*} rest=${EOS_LUNCH#*-} cc=()
+    if command -v ccache >/dev/null; then
+        cc=(USE_CCACHE=1 "CCACHE_EXEC=$(command -v ccache)" "CC_WRAPPER=$(command -v ccache)")
+    fi
     # Export ExpressiveOS build type (decides whether keys.mk is read) and EOS_BUILD (the device
     # codename that vendor/expressiveos/config/version.mk puts in the zip name)
     (cd "$top" && clean_env &&
-        EXPRESSIVE_BUILD_TYPE=$EOS_BUILD_TYPE EOS_BUILD=${product#eos_} \
-        TARGET_PRODUCT=$product TARGET_RELEASE=${rest%%-*} TARGET_BUILD_VARIANT=${rest#*-} \
-        build/soong/soong_ui.bash --dumpvars-mode --vars="$*")
+        env ${cc[@]+"${cc[@]}"} EXPRESSIVE_BUILD_TYPE="$EOS_BUILD_TYPE" TARGET_INCLUDE_BOOT_ANIMATIONS=false \
+        EOS_BUILD="${product#eos_}" TARGET_PRODUCT="$product" TARGET_RELEASE="${rest%%-*}" \
+        TARGET_BUILD_VARIANT="${rest#*-}" build/soong/soong_ui.bash --dumpvars-mode --vars="$*")
 }
 
 var_of() {   # var_of <dumpvars output> <name>: one value from dump_vars' output
