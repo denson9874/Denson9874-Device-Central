@@ -22,7 +22,7 @@
 # refuses a release. Prints names, paths and public fingerprints only, never key material.
 # The last line is KEYS_CHECK=OK, KEYS_CHECK=UNPINNED or KEYS_CHECK=FAIL.
 set -euo pipefail
-done=0 work='' unpinned=0
+done=0 work='' unpinned=0 top=''
 cleanup() {
     local rc=$?
     [[ -z "$work" ]] || rm -rf -- "$work"
@@ -232,9 +232,9 @@ vars)
     extra="PVMFW VENDOR_BOOT VENDOR_KERNEL_BOOT DTBO SYSTEM SYSTEM_EXT PRODUCT VENDOR SYSTEM_DLKM VENDOR_DLKM ODM ODM_DLKM RECOVERY"
     extra_vars=()
     for p in $extra; do extra_vars+=("BOARD_AVB_${p}_KEY_PATH"); done
-    vars=$(dump_vars PRODUCT_DEFAULT_DEV_CERTIFICATE BUILD_KEYS BOARD_AVB_KEY_PATH BOARD_AVB_ALGORITHM \
-        BOARD_AVB_BOOT_KEY_PATH BOARD_AVB_INIT_BOOT_KEY_PATH BOARD_AVB_VBMETA_SYSTEM_KEY_PATH \
-        BOARD_AVB_VBMETA_VENDOR_KEY_PATH "${extra_vars[@]}" 2>"$work/dumpvars.log") \
+    vars=$(dump_vars PRODUCT_DEFAULT_DEV_CERTIFICATE DEFAULT_SYSTEM_DEV_CERTIFICATE BUILD_KEYS \
+        BOARD_AVB_KEY_PATH BOARD_AVB_ALGORITHM BOARD_AVB_BOOT_KEY_PATH BOARD_AVB_INIT_BOOT_KEY_PATH \
+        BOARD_AVB_VBMETA_SYSTEM_KEY_PATH BOARD_AVB_VBMETA_VENDOR_KEY_PATH "${extra_vars[@]}" 2>"$work/dumpvars.log") \
         || { tail -5 "$work/dumpvars.log" >&2; fail "dumpvars failed for $EOS_LUNCH"; }
     want_key=$rel/avb.pk8
     check_var() {
@@ -244,8 +244,17 @@ vars)
     }
     check_var PRODUCT_DEFAULT_DEV_CERTIFICATE "$rel/testkey" "$rel/keys.mk isn't read: is EXPRESSIVE_BUILD_TYPE=Official, and does vendor/expressiveos include $rel/keys.mk?"
     # build/make tags builds whose certificate is under vendor/expressiveos-priv/ release-keys
-    # (core/config.mk); test-keys means AOSP test keys, dev-keys an unknown folder
-    check_var BUILD_KEYS release-keys
+    # (core/config.mk); test-keys means AOSP test keys, dev-keys an unknown folder. In Android 17
+    # QPR2+ (CP4A), soong_ui --dumpvars-mode runs Starlark product-config before Kati evaluates
+    # core/config.mk, leaving BUILD_KEYS empty while populating DEFAULT_SYSTEM_DEV_CERTIFICATE
+    if [[ -n "$(var_of "$vars" BUILD_KEYS)" ]]; then
+        check_var BUILD_KEYS release-keys
+    else
+        check_var DEFAULT_SYSTEM_DEV_CERTIFICATE "$rel/testkey"
+        # shellcheck disable=SC2016
+        grep -qF 'ifneq ($(filter vendor/expressiveos-priv/%,$(DEFAULT_SYSTEM_DEV_CERTIFICATE)),)' "$top/build/make/core/config.mk" \
+            || fail "build/make/core/config.mk lacks the vendor/expressiveos-priv/ release-keys rule"
+    fi
     check_var BOARD_AVB_ALGORITHM SHA256_RSA4096
     for v in BOARD_AVB_KEY_PATH BOARD_AVB_BOOT_KEY_PATH BOARD_AVB_INIT_BOOT_KEY_PATH \
              BOARD_AVB_VBMETA_SYSTEM_KEY_PATH BOARD_AVB_VBMETA_VENDOR_KEY_PATH; do
