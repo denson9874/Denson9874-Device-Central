@@ -597,6 +597,23 @@ def _is_referenced_in_vendor_rules(fn, rel, has_build_rules, build_rules_text):
     return False
 
 
+def _has_gms_override(gms_dir, part, rel):
+    """Return True if vendor/gms provides a non-symlink blob or package APK for <part>/<rel>."""
+    if not gms_dir or part not in ('system', 'system_ext', 'product'):
+        return False
+    blob_cand = os.path.join(gms_dir, part, 'blobs', rel)
+    if os.path.isfile(blob_cand) and not os.path.islink(blob_cand):
+        return True
+    rel_posix = rel.replace(os.sep, '/')
+    if rel_posix.endswith('.apk') and rel_posix.startswith(('app/', 'priv-app/')):
+        pkg_dir = 'privileged_apps' if rel_posix.startswith('priv-app/') else 'apps'
+        subrel = rel_posix.split('/', 1)[1]
+        pkg_cand = os.path.join(gms_dir, part, 'packages', pkg_dir, *subrel.split('/'))
+        if os.path.isfile(pkg_cand) and not os.path.islink(pkg_cand):
+            return True
+    return False
+
+
 def cmd_blob_parity(product_out, vendor_dirs, gms_dir=None, strict_missing=True, allow_missing=None, with_gms=None):
     """Compare SHA-256 (or non-META-INF payload for re-signed APKs) against product_out.
 
@@ -660,10 +677,10 @@ def cmd_blob_parity(product_out, vendor_dirs, gms_dir=None, strict_missing=True,
                         gms_dir
                         and has_build_rules
                         and not _is_referenced_in_vendor_rules(fn, rel, has_build_rules, build_rules_text)
-                        and os.path.isfile(os.path.join(gms_dir, part, 'blobs', rel))
+                        and _has_gms_override(gms_dir, part, rel)
                     ):
-                        # Unreferenced file in vendor_dir/proprietary overlapped by vendor/gms/<part>/blobs
-                        # (e.g. cheetah/husky product/etc/sysconfig/google-hiddenapi-package-whitelist.xml):
+                        # Unreferenced file in vendor_dir/proprietary overlapped by vendor/gms/<part>/{blobs,packages}
+                        # (e.g. google-hiddenapi-package-whitelist.xml or DeviceIntelligenceNetworkPrebuiltAstrea.apk):
                         # defer parity check to the gms_dir pass below so dst is verified against vendor/gms.
                         continue
                     vendor_checked_dsts.add(os.path.abspath(dst))

@@ -640,6 +640,59 @@ class TestEosImageAudit(unittest.TestCase):
             write_bytes(dst_blob, b'<config><stale/></config>')
             self.assertFalse(MOD.cmd_blob_parity(out, [vdir], gms))
 
+    def test_blob_parity_defers_unreferenced_vendor_apks_to_gms_packages(self):
+        """Unreferenced vendor_dir app/priv-app APKs superseded by vendor/gms/<part>/packages must verify against vendor/gms."""
+        with tempfile.TemporaryDirectory() as td:
+            vdir = os.path.join(td, 'vendor_husky')
+            gms = os.path.join(td, 'vendor_gms')
+            out = os.path.join(td, 'out')
+
+            write_bytes(
+                os.path.join(vdir, 'husky-vendor.mk'),
+                b'PRODUCT_COPY_FILES += vendor/google/husky/proprietary/product/etc/husky.xml:$(TARGET_COPY_OUT_PRODUCT)/etc/husky.xml\n',
+            )
+            write_bytes(os.path.join(vdir, 'proprietary', 'product', 'etc', 'husky.xml'), b'<husky/>')
+            write_bytes(os.path.join(out, 'product', 'etc', 'husky.xml'), b'<husky/>')
+
+            # Unreferenced priv-app & app in vendor/google/husky/proprietary superseded by vendor/gms/product/packages/
+            v_priv = os.path.join(
+                vdir, 'proprietary', 'product', 'priv-app',
+                'DeviceIntelligenceNetworkPrebuiltAstrea', 'DeviceIntelligenceNetworkPrebuiltAstrea.apk',
+            )
+            g_priv = os.path.join(
+                gms, 'product', 'packages', 'privileged_apps',
+                'DeviceIntelligenceNetworkPrebuiltAstrea', 'DeviceIntelligenceNetworkPrebuiltAstrea.apk',
+            )
+            d_priv = os.path.join(
+                out, 'product', 'priv-app',
+                'DeviceIntelligenceNetworkPrebuiltAstrea', 'DeviceIntelligenceNetworkPrebuiltAstrea.apk',
+            )
+            make_test_apk(v_priv, 'com.google.android.astrea', b'astrea-vendor-old', b'v-sig')
+            make_test_apk(g_priv, 'com.google.android.astrea', b'astrea-gms-new', b'g-sig')
+            make_test_apk(d_priv, 'com.google.android.astrea', b'astrea-gms-new', b'g-sig')
+
+            v_app = os.path.join(vdir, 'proprietary', 'product', 'app', 'CalculatorGooglePrebuilt', 'CalculatorGooglePrebuilt.apk')
+            g_app = os.path.join(gms, 'product', 'packages', 'apps', 'CalculatorGooglePrebuilt', 'CalculatorGooglePrebuilt.apk')
+            d_app = os.path.join(out, 'product', 'app', 'CalculatorGooglePrebuilt', 'CalculatorGooglePrebuilt.apk')
+            make_test_apk(v_app, 'com.google.android.calculator', b'calc-vendor-old', b'v-sig')
+            make_test_apk(g_app, 'com.google.android.calculator', b'calc-gms-new', b'g-sig')
+            make_test_apk(d_app, 'com.google.android.calculator', b'calc-gms-new', b'g-sig')
+
+            # Passes because dst APKs match vendor/gms/product/packages/{privileged_apps,apps}
+            self.assertTrue(MOD.cmd_blob_parity(out, [vdir], gms))
+
+            # Fails if dst priv-app is stale (matches vendor leftover instead of vendor/gms)
+            make_test_apk(d_priv, 'com.google.android.astrea', b'astrea-vendor-old', b'v-sig')
+            self.assertFalse(MOD.cmd_blob_parity(out, [vdir], gms))
+            make_test_apk(d_priv, 'com.google.android.astrea', b'astrea-gms-new', b'g-sig')
+
+            # Fails if vendor rules DO explicitly reference the APK (intentional vendor override must win, not defer)
+            write_bytes(
+                os.path.join(vdir, 'Android.bp'),
+                b'android_app_import {\n    name: "DeviceIntelligenceNetworkPrebuiltAstrea",\n    apk: "proprietary/product/priv-app/DeviceIntelligenceNetworkPrebuiltAstrea/DeviceIntelligenceNetworkPrebuiltAstrea.apk",\n}\n',
+            )
+            self.assertFalse(MOD.cmd_blob_parity(out, [vdir], gms))
+
 
 if __name__ == '__main__':
     unittest.main()
