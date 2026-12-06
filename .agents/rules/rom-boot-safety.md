@@ -1,6 +1,6 @@
 ---
 trigger: glob
-globs: "**/*.kt, **/*.java"
+globs: "**/*.kt, **/*.java, **/packages/SettingsLib/**/*.xml"
 description: Enforces ExpressiveOS Kotlin/Compose/SystemUI boot-safety invariants and Virtual A/B bootloop forensics before ROM compilation or flashing.
 ---
 
@@ -10,6 +10,7 @@ description: Enforces ExpressiveOS Kotlin/Compose/SystemUI boot-safety invariant
 - **`SceneContainerFlag` legacy-class ban (Android 17 CP4A):** `com.android.systemui.scene_container` is `enabled` read-only by default. Never eagerly call `.get()` on `Lazy<ScrimController>`, `Lazy<QuickSettingsControllerImpl>`, `Lazy<NotificationPanelViewController>`, or `Lazy<ShadeControllerImpl>` (all throw `IllegalStateException: Legacy code path not supported when SceneContainerFlag is enabled.`). Guard legacy callers behind `!SceneContainerFlag.isEnabled` and prefer `ScrimUtils` / `ShadeController` / `QuickSettingsController` interfaces.
 - **Compose `SubcomposeLayout` under `IntrinsicSize` ban:** Never place `BoxWithConstraints`, `Lazy*`, `*TabRow`, `HorizontalPager`, `VerticalPager`, or `SubcomposeLayout` inside the content subtree of a composable using `IntrinsicSize.Min` or `IntrinsicSize.Max`.
 - **Inherited code security audit:** On any inherited Evolution X / Axion / RisingOS code, audit exported components, binder caller UID/permission checks, package-name trust without UID+system checks, and world-readable settings.
+- **`sdk_version: "system_current"` boundary (`packages/SettingsLib/**`, `Spa/**`, `ax_compose/**`):** Never reference `@hide` platform fields/methods (`Settings.Secure.EOS_*`, `Configuration.assetsSeq`, `UserHandle.USER_CURRENT` — use string keys like `"eos_black_theme"` and `LocalConfiguration.current` instead) or non-public `@android:` XML attrs/styles; verify every added `@android:` XML reference in `packages/SettingsLib/**` exists in `frameworks/base/core/res/res/values/public-final.xml` before running Soong `m`.
 - **Mandatory static gate:** Before building/flashing, run:
   `perl -e 'alarm 30; exec @ARGV' -- python3 -B .agents/skills/expressive-os-platform-audit/scripts/check-boot-safety.py --repo <repo> --base <base-ref>`
 - **Virtual A/B bootloop forensics:** Never treat missing `/data` logs as pre-`post-fs-data` death (F2FS `checkpoint=disable` rolls back `/data` atomically on boot failure). Check `/metadata/watchdog/mitigation_count.txt`, `/metadata/bootstat/persist.sys.boot.reason`, `/sys/fs/pstore/console-ramoops-0`, and `/metadata/ota/` first — `/metadata` is not checkpointed and preserves `RescueParty` mitigation counts. Reproduce off-device in `eos-emu-boot-gate.sh` first; when rebooting a physical phone (with explicit consent), always capture live `adb logcat -b all` from `t=0s` via `eos-flash-monitor.sh watch-boot`.
