@@ -32,6 +32,7 @@
 #                                        # minutes sooner; packed for testing, never released
 set -o pipefail
 self=$(readlink -f -- "$0")
+kit='' top=''
 # Until the build's own trap below, a failure ends with the status line too, except while
 # run_locked's marker is there: then the run waiting for the locks prints it
 trap '[[ $? = 0 || -e "${EOS_STARTED:-}" ]] || echo "BUILD_EXIT=1"' EXIT
@@ -112,11 +113,11 @@ echo "== identity"
 vars=$(dump_vars EXPRESSIVE_BUILD_VERSION EXPRESSIVE_MODVERSION EXPRESSIVE_BUILD_TYPE \
     TARGET_DEVICE TARGET_BUILD_VARIANT PRODUCT_PACKAGES) || fail "dumpvars failed"
 name=$(var_of "$vars" EXPRESSIVE_BUILD_VERSION)
-[[ "$name" =~ ^ExpressiveOS-17\.[0-9]+-[0-9]{8}-$EOS_DEVICE-${EOS_VERSION//./\\.}-$EOS_BUILD_TYPE$ ]] \
-    || fail "the build would be named '$name', not ExpressiveOS-17.x-<date>-$EOS_DEVICE-$EOS_VERSION-$EOS_BUILD_TYPE (vendor/expressiveos/config/version.mk)"
+[[ "$name" =~ ^ExpressiveOS-17\.[0-9]+-[0-9]{8}-$EOS_DEVICE-${EOS_VERSION//./\\.}(-Vanilla|-microG)?-$EOS_BUILD_TYPE$ ]] \
+    || fail "the build would be named '$name', not ExpressiveOS-17.x-<date>-$EOS_DEVICE-${EOS_VERSION}[-Vanilla|-microG]-$EOS_BUILD_TYPE (vendor/expressiveos/config/version.mk)"
 modver=$(var_of "$vars" EXPRESSIVE_MODVERSION)
 btype=$(var_of "$vars" EXPRESSIVE_BUILD_TYPE)
-[[ $modver = "$EOS_VERSION" ]] || fail "the build's version (EXPRESSIVE_MODVERSION) is '$modver', want '$EOS_VERSION'"
+[[ "$modver" =~ ^${EOS_VERSION//./\\.}(-Vanilla|-microG)?$ ]] || fail "the build's version (EXPRESSIVE_MODVERSION) is '$modver', want '${EOS_VERSION}[-Vanilla|-microG]'"
 [[ $btype = "$EOS_BUILD_TYPE" ]] || fail "the build type (EXPRESSIVE_BUILD_TYPE) is '$btype', want '$EOS_BUILD_TYPE'"
 for kv in "TARGET_DEVICE=$EOS_DEVICE" "TARGET_BUILD_VARIANT=${EOS_LUNCH##*-}"; do
     [[ "$(var_of "$vars" "${kv%%=*}")" = "${kv#*=}" ]] || fail "${kv%%=*} is '$(var_of "$vars" "${kv%%=*}")', want '${kv#*=}'"
