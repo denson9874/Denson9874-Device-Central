@@ -71,13 +71,25 @@ lunch "$EOS_LUNCH" || fail "lunch $EOS_LUNCH failed"
 [[ "$(cd "$(gettop)" && pwd -P)" = "$top" ]] || fail "lunch picked the tree $(gettop), not $top"
 [[ "$(get_build_var PRODUCT_OUT)" = "$O" ]] || fail "PRODUCT_OUT is $(get_build_var PRODUCT_OUT), not $O"
 ic=$EOS_STATE/installclean
-if [[ "${EOS_INSTALLCLEAN:-0}" = 1 || -e $ic ]]; then
-    if [[ -e $ic ]]; then why="a modules= compile check installed into $O since the last build"; else why="EOS_INSTALLCLEAN=1"; fi
+cur_flavor=$(get_build_var EXPRESSIVE_MODVERSION)
+prev_flavor=$(cat -- "$EOS_STATE/modversion" 2>/dev/null || true)
+if [[ "${EOS_INSTALLCLEAN:-0}" = 1 || -e $ic || ( -n "$prev_flavor" && "$prev_flavor" != "$cur_flavor" ) ]]; then
+    if [[ -n "$prev_flavor" && "$prev_flavor" != "$cur_flavor" ]]; then
+        why="EXPRESSIVE_MODVERSION switched ($prev_flavor -> $cur_flavor)"
+    elif [[ -e $ic ]]; then
+        why="a modules= compile check installed into $O since the last build"
+    else
+        why="EOS_INSTALLCLEAN=1"
+    fi
     echo "== m installclean ($why)"
+    # m installclean leaves auto-created app lib/<arch>/*.so symlinks behind (e.g. LatinIME when
+    # switching WITH_MICROG -> WITH_GMS), failing eos-image-audit dangling-symlink checks
+    rm -rf -- "$O/system" "$O/system_ext" "$O/product" "$O/vendor" "$O/recovery"
     m installclean || fail "m installclean failed"
     rm -f -- "$ic" || fail "can't remove $ic"
 fi
 mkdir -p -- "$O" "$EOS_STATE"
+printf '%s\n' "$cur_flavor" > "$EOS_STATE/modversion" || fail "can't write $EOS_STATE/modversion"
 # The build's AB_OTA_PARTITIONS, for the OTA script's payload check
 get_build_var AB_OTA_PARTITIONS | tr ' ' '\n' | sed '/^$/d' > "$O/ab_partitions.txt" \
     || fail "get_build_var AB_OTA_PARTITIONS failed"
@@ -158,9 +170,8 @@ if [[ $EOS_QUICK = 1 ]]; then
 else
     [[ ${#zips[@]} = 1 ]] || fail "$pass made no ExpressiveOS package in $O, or more than one"
     # vendor/expressiveos/config/version.mk names it after BUILD_DATETIME's day (UTC)
-    want="ExpressiveOS-*-$(date -ud "@$BUILD_DATETIME" +%Y%m%d)-$EOS_DEVICE-$EOS_VERSION-$EOS_BUILD_TYPE.zip"
-    # shellcheck disable=SC2053
-    [[ ${zips[0]##*/} == $want ]] || fail "$pass made ${zips[0]##*/}, want $want"
+    want_re="^ExpressiveOS-17\\.[0-9]+-$(date -ud "@$BUILD_DATETIME" +%Y%m%d)-$EOS_DEVICE-${EOS_VERSION//./\\.}(-Vanilla|-microG)?-$EOS_BUILD_TYPE\\.zip\$"
+    [[ "${zips[0]##*/}" =~ $want_re ]] || fail "$pass made ${zips[0]##*/}, want ExpressiveOS-17.x-$(date -ud "@$BUILD_DATETIME" +%Y%m%d)-$EOS_DEVICE-${EOS_VERSION}[-Vanilla|-microG]-$EOS_BUILD_TYPE.zip"
     [[ -f $tf ]] || fail "$pass kept no target-files zip ($tf): check vendor/expressiveos/build/tasks/eos.mk"
 fi
 if [[ $EOS_KSU = wild ]]; then
