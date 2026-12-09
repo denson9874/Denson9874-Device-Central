@@ -1908,12 +1908,11 @@ jobs:
                   echo "== yogi vendor IFingerprintExt & SELinux hal_fingerprint audit"
                   for vdir in "$top/vendor/google/yogi" "$EOS_PRODUCT_OUT/vendor"; do
                     [[ -d "$vdir" ]] || continue
-                    grep -rnIF "com.google.hardware.biometrics.sidefps.IFingerprintExt" "$vdir" 2>/dev/null | head -n 10 || true
-                    find "$vdir" -name "*fingerprint*" \( -type f -o -type l \) 2>/dev/null | head -n 20 || true
+                    grep -rlF "com.google.hardware.biometrics.sidefps.IFingerprintExt" "$vdir" 2>/dev/null | head -n 10 || true
                     cil=$(find "$vdir/etc/selinux" -name "vendor_sepolicy.cil" -print -quit 2>/dev/null || true)
                     if [[ -n "$cil" ]]; then
-                      echo "vendor_sepolicy.cil ($cil) system_app/hal_fingerprint rules:"
-                      grep -E "hal_fingerprint.*system_app|system_app.*hal_fingerprint" "$cil" | head -n 20 || true
+                      echo "vendor_sepolicy.cil ($cil) hal_fingerprint attributes:"
+                      grep -E "^\(typeattributeset hal_fingerprint" "$cil" | cut -c1-240 | head -n 10 || true
                     fi
                   done
                 fi
@@ -1923,32 +1922,51 @@ jobs:
                   tc_dir="$top/out/host/linux-x86/testcases/SettingsRoboTests"
                   cfg=$(find "$tc_dir" -name "SettingsRoboTests.config" -print -quit 2>/dev/null || true)
                   [[ -n "$cfg" && -f "$cfg" ]] || fail "missing SettingsRoboTests.config under $tc_dir (include SettingsRoboTests in modules=...)"
-                  head -n 80 "$cfg"
-                  jdk_bin=$(find "$top/prebuilts/jdk" -maxdepth 3 -path "*/linux-x86/bin/java" | sort -V | tail -n 1)
+                  jdk_bin=$(find "$top/prebuilts/jdk" -maxdepth 4 -path "*/linux-x86/bin/java" | sort -V | tail -n 1)
                   [[ -x "$jdk_bin" ]] || fail "no prebuilts/jdk/*/linux-x86/bin/java found"
                   python3 -I -c '\''import textwrap; exec(textwrap.dedent("""
                   import glob, os, shlex, subprocess, sys, xml.etree.ElementTree as ET
-                  java_bin, tc_dir, cfg_path, test_cls = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+                  top_dir, fallback_java, tc_dir, cfg_path, test_cls = sys.argv[1:6]
                   root = ET.parse(cfg_path).getroot()
+                  java_bin = fallback_java
                   jvm_flags, jar_names = [], []
+                  use_robo_res = False
                   all_jars = {os.path.basename(p): p for p in sorted(glob.glob(os.path.join(tc_dir, "**", "*.jar"), recursive=True))}
                   for opt in root.iter("option"):
                       name, val = opt.attrib.get("name", ""), opt.attrib.get("value", "")
-                      if name in ("java-flags", "jvm-options") and val:
+                      if name == "java-folder" and val:
+                          cand = os.path.join(top_dir, val, "bin", "java")
+                          if os.path.isfile(cand) and os.access(cand, os.X_OK):
+                              java_bin = cand
+                      elif name == "use-robolectric-resources" and val == "true":
+                          use_robo_res = True
+                      elif name in ("java-flags", "jvm-options") and val:
                           for tok in shlex.split(val):
                               jvm_flags.append(tok)
                       elif name == "jar" and val:
                           jar_names.append(all_jars.get(val, val))
                   for base, full in all_jars.items():
-                      if full not in jar_names:
+                      if "android-all" not in base and full not in jar_names:
                           jar_names.append(full)
+                  if use_robo_res:
+                      aa = sorted(glob.glob(os.path.join(tc_dir, "**", "android-all*.jar"), recursive=True))
+                      if not aa:
+                          aa = sorted(glob.glob(os.path.join(top_dir, "out/host/linux-x86/testcases/android-all", "**", "android-all*.jar"), recursive=True))
+                      if aa:
+                          jvm_flags.extend([
+                              "-Drobolectric.offline=true",
+                              "-Drobolectric.logging=stdout",
+                              "-Drobolectric.resourcesMode=binary",
+                              "-Drobolectric.usePreinstrumentedJars=true",
+                              "-Drobolectric.dependency.dir=" + os.path.dirname(aa[0]),
+                          ])
                   cmd = [java_bin, *jvm_flags, "-cp", ":".join(jar_names), "org.junit.runner.JUnitCore", test_cls]
-                  print("exec:", " ".join(cmd[:10]), "... JUnitCore", test_cls)
+                  print("exec:", java_bin, "... jars=", len(jar_names), "JUnitCore", test_cls)
                   res = subprocess.run(cmd, cwd=os.path.dirname(cfg_path), timeout=300)
                   if res.returncode != 0:
                       sys.exit(res.returncode)
                   print("ROBOLECTRIC_TEST_OK=" + test_cls)
-                  """))'\'' "$jdk_bin" "$tc_dir" "$cfg" "$3"
+                  """))'\'' "$top" "$jdk_bin" "$tc_dir" "$cfg" "$3"
                 fi
               ' _ "$KIT" "$EOS_TOP" "$robotest" "${mods[@]}"
               echo "EOS2_MODULES_VERIFY=OK ($dev: ${mods[*]}${robotest:+ robotest=$robotest})"
