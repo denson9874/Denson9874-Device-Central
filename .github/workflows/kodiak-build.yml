@@ -2049,66 +2049,8 @@ jobs:
               echo "EOS2_SYNC_DEVICE=OK ($dev)"
               ;;
 
-            ota-release)
-              dev="" want_sha=""
-              for w in "${q[@]:1}"; do
-                case "$w" in
-                  device=*) dev="${w#device=}" ;;
-                  sha=*) want_sha="${w#sha=}" ;;
-                  *) echo "::error::unknown ota-release option: $w"; exit 1 ;;
-                esac
-              done
-              [[ "$dev" =~ ^(grizzly|cubs|yogi)$ ]] || { echo "::error::ota-release verify-only mode is restricted to non-owned devices (grizzly|cubs|yogi); got '$dev'"; exit 1; }
-              [[ "$want_sha" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::ota-release requires sha=<64-hex candidate fastboot zip sha256>"; exit 1; }
-              [[ -d "$EOS_TOP" && -d "$KIT_REPO" ]] || { echo "::error::missing $EOS_TOP or $KIT_REPO"; exit 1; }
-
-              dirty_kit=$(git -C "$KIT_REPO" status --porcelain --untracked-files=no)
-              [[ -z "$dirty_kit" ]] || { echo "::error::dirty tracked files in $KIT_REPO"; git -C "$KIT_REPO" status -s --untracked-files=no; exit 1; }
-              echo "== syncing $KIT_REPO to $TREE_REF"
-              perl -e 'alarm 120; exec @ARGV' -- git -C "$KIT_REPO" config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'
-              perl -e 'alarm 120; exec @ARGV' -- git -C "$KIT_REPO" fetch origin --tags
-              if git -C "$KIT_REPO" show-ref --verify --quiet "refs/remotes/origin/$TREE_REF"; then
-                perl -e 'alarm 60; exec @ARGV' -- git -C "$KIT_REPO" checkout -B "$TREE_REF" "refs/remotes/origin/$TREE_REF"
-              else
-                perl -e 'alarm 120; exec @ARGV' -- git -C "$KIT_REPO" fetch origin "$TREE_REF"
-                perl -e 'alarm 60; exec @ARGV' -- git -C "$KIT_REPO" checkout --detach FETCH_HEAD
-              fi
-              echo "kit HEAD: $(git -C "$KIT_REPO" rev-parse HEAD)"
-
-              echo "== verifying 0 off-manifest projects in $EOS_TOP before OTA release"
-              off_head=0
-              while IFS= read -r p; do
-                [[ -n "$p" ]] || continue
-                mrev=$(git -C "$EOS_TOP/$p" rev-parse 'refs/remotes/m/expressiveos-2.0^{commit}')
-                hrev=$(git -C "$EOS_TOP/$p" rev-parse 'HEAD^{commit}')
-                if [[ "$hrev" != "$mrev" ]]; then
-                  echo "OFF_HEAD $p $hrev != $mrev"
-                  off_head=$((off_head + 1))
-                fi
-              done < <(cd "$EOS_TOP" && repo list -p)
-              (( off_head == 0 )) || { echo "::error::$off_head project(s) not at manifest HEAD; refusing release"; exit 1; }
-
-              check_dir="$EOS_RELEASES_DIR/expressiveos-$dev/check"
-              zips=()
-              for f in "$check_dir"/*-fastboot.zip; do if [[ -f "$f" ]]; then zips+=("$f"); fi; done
-              (( ${#zips[@]} == 1 )) || { echo "::error::$check_dir holds ${#zips[@]} fastboot zips, expected 1"; exit 1; }
-              czip="${zips[0]}"
-              csha=$(sha256sum -- "$czip" | cut -d' ' -f1)
-              [[ "$csha" = "$want_sha" ]] || { echo "::error::candidate $czip sha256 is $csha, expected $want_sha"; exit 1; }
-              printf 'sha256 %s\nnot phone tested (no local %s owned), same verified sources; Daryl explicit hotfix OTA go 2026-12-09: Make a hotflix for Yogi and send it via OTA to them only\n' \
-                "$csha" "$dev" > "$czip.device-ok"
-              echo "wrote $czip.device-ok (sha256 $csha)"
-
-              echo "== eos-pack.sh --upload ($dev -> R2 target-files only; web installer untouched)"
-              perl -e 'alarm 2400; exec @ARGV' -- env EOS_DEVICE="$dev" bash "$KIT/tools/eos-pack.sh" --upload "$EOS_TOP"
-
-              echo "== eos-ota.sh --upload ($dev -> R2 full + incremental OTA)"
-              perl -e 'alarm 2400; exec @ARGV' -- env EOS_DEVICE="$dev" bash "$KIT/tools/eos-ota.sh" --upload "$EOS_TOP"
-              echo "EOS2_OTA_RELEASE=OK ($dev)"
-              ;;
-
             *)
-              echo "::error::eos2-verify query must start with 'sync-and-test', 'sync-device', 'build', 'modules', or 'ota-release'"
+              echo "::error::eos2-verify query must start with 'sync-and-test', 'sync-device', 'build', or 'modules'"
               exit 1
               ;;
           esac
