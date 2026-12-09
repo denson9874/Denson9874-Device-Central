@@ -1949,17 +1949,23 @@ jobs:
                       if "android-all" not in base and full not in jar_names:
                           jar_names.append(full)
                   if use_robo_res:
-                      aa = sorted(glob.glob(os.path.join(top_dir, "out/host/linux-x86/testcases/android-all", "**", "android-all*.jar"), recursive=True))
-                      if not aa:
-                          aa = sorted(glob.glob(os.path.join(tc_dir, "**", "android-all*.jar"), recursive=True))
-                      if not aa:
-                          aa = sorted(glob.glob(os.path.join(top_dir, "out/soong/.intermediates/external/robolectric", "**", "android-all*.jar"), recursive=True))
+                      aa = []
+                      for sroot in (
+                          os.path.join(top_dir, "out/host/linux-x86/testcases"),
+                          tc_dir,
+                          os.path.join(top_dir, "out/soong/.intermediates/frameworks/base"),
+                          os.path.join(top_dir, "out/soong/.intermediates/external/robolectric"),
+                          os.path.join(top_dir, "prebuilts/misc/common/robolectric"),
+                      ):
+                          if os.path.isdir(sroot):
+                              aa.extend(sorted(glob.glob(os.path.join(sroot, "**", "*android-all*.jar"), recursive=True)))
                       if aa:
-                          dep_dir = os.path.dirname(aa[-1])
                           inst = [p for p in aa if "instrumented" in os.path.basename(p)]
                           cp_aa = inst[-1] if inst else aa[-1]
+                          dep_dir = os.path.dirname(cp_aa)
                           if cp_aa not in jar_names:
                               jar_names.append(cp_aa)
+                          stub_apks = sorted(glob.glob(os.path.join(tc_dir, "**", "*.apk"), recursive=True))
                           jvm_flags.extend([
                               "-Drobolectric.offline=true",
                               "-Drobolectric.logging=stdout",
@@ -1968,6 +1974,8 @@ jobs:
                               "-Drobolectric.dependency.dir=" + dep_dir,
                               "-Djava.library.path=" + os.path.join(top_dir, "out/host/linux-x86/lib64"),
                           ])
+                          if stub_apks:
+                              jvm_flags.append("-Dandroid.robolectric.apk=" + stub_apks[0])
                   cmd = [java_bin, *jvm_flags, "-cp", ":".join(jar_names), "org.junit.runner.JUnitCore", test_cls]
                   print("exec:", java_bin, "... jars=", len(jar_names), "JUnitCore", test_cls)
                   res = subprocess.run(cmd, cwd=os.path.dirname(cfg_path), timeout=300)
