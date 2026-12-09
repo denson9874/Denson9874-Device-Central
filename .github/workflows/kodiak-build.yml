@@ -1885,7 +1885,7 @@ jobs:
                 echo "INSTALLED_KINETIC_BLOOM_SHA256=$(sha256sum -- "$kb" | cut -d" " -f1)"
 
                 if [[ -f "$EOS_PRODUCT_OUT/system/lib64/libbootanimation_preapex.so" && -f "$EOS_PRODUCT_OUT/system_ext/etc/selinux/system_ext_sepolicy.cil" ]]; then
-                  O="$EOS_PRODUCT_OUT" kit="$1" bash -euo pipefail -c '\''fail(){ echo "FAIL: $*" >&2; exit 1; }; eval "$(sed -n "381,410p" "$kit/tools/eos-verify.sh")"'\''
+                  O="$EOS_PRODUCT_OUT" kit="$1" bash -euo pipefail -c '\''fail(){ echo "FAIL: $*" >&2; exit 1; }; eval "$(awk "/bootanimation\/bootanim\\.conf/,/no other styles/" "$kit/tools/eos-verify.sh")"'\''
                 fi
 
                 apk="$EOS_PRODUCT_OUT/system_ext/priv-app/SettingsGoogle/SettingsGoogle.apk"
