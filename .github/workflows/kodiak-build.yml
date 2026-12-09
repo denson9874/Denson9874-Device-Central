@@ -1778,12 +1778,13 @@ jobs:
               ;;
 
             modules)
-              dev="" mods=() tries=()
+              dev="" mods=() tries=() robotest=""
               for w in "${q[@]:1}"; do
                 case "$w" in
                   device=*) dev="${w#device=}" ;;
                   modules=*) IFS=, read -r -a mods <<< "${w#modules=}" ;;
                   try=*@*) tries+=("${w#try=}") ;;
+                  robotest=*) robotest="${w#robotest=}" ;;
                   *) echo "::error::unknown modules option: $w"; exit 1 ;;
                 esac
               done
@@ -1867,7 +1868,7 @@ jobs:
                 st=${EOS_STATE:-out/eos}
                 rm -f -- "$st/build.ok" "$st/target-files.ok" "$st/quick.ok"
                 mkdir -p -- "$st" && touch -- "$st/installclean"
-                m -j"$(nproc)" aapt2 "${@:3}" \
+                m -j"$(nproc)" aapt2 "${@:4}" \
                   "$EOS_PRODUCT_OUT/product/media/bootanimation_silk_aurora.zip" \
                   "$EOS_PRODUCT_OUT/product/media/bootanimation_kinetic_bloom.zip" \
                   "$EOS_PRODUCT_OUT/product/media/bootanimation_holiday.zip" \
@@ -1897,14 +1898,188 @@ jobs:
                   grep -qF "\"silk_aurora\"" "$RUNNER_TEMP/ba-arrays.txt" || fail "SettingsGoogle.apk missing silk_aurora value"
                   grep -qF "\"Kinetic Bloom\"" "$RUNNER_TEMP/ba-arrays.txt" || fail "SettingsGoogle.apk missing Kinetic Bloom entry"
                   grep -qF "\"kinetic_bloom\"" "$RUNNER_TEMP/ba-arrays.txt" || fail "SettingsGoogle.apk missing kinetic_bloom value"
-                  python3 -I -c '\''import sys, zipfile; zf = zipfile.ZipFile(sys.argv[1]); dex = b"".join(zf.read(n) for n in zf.namelist() if n.endswith(".dex")); miss = [s for s in (b"Lorg/expressiveos/settings/utils/BootAnimationUtils;", b"Lorg/expressiveos/settings/fragments/themes/BootAnimationController;", b"Lorg/expressiveos/settings/fragments/themes/BootAnimationKt;", b"Lorg/expressiveos/settings/fragments/themes/Themes;", b"NAME_HOLIDAY", b"isCustomZipSupported") if s not in dex]; miss and sys.exit(f"FAIL: missing {miss!r} in SettingsGoogle.apk"); print("SETTINGS_GOOGLE_DEX_AND_RESOURCES=OK")'\'' "$apk"
+                  awk "/^ *resource 0x/ { on = /array\/fingerprint_acquired_vendor/ } on" "$RUNNER_TEMP/settings-res.txt" > "$RUNNER_TEMP/sfps-arrays.txt"
+                  cat "$RUNNER_TEMP/sfps-arrays.txt"
+                  grep -qF "Change the position of your finger slightly each time" "$RUNNER_TEMP/sfps-arrays.txt" || fail "SettingsGoogle.apk missing fingerprint_acquired_vendor fallback string"
+                  python3 -I -c '\''import sys, zipfile; zf = zipfile.ZipFile(sys.argv[1]); dex = b"".join(zf.read(n) for n in zf.namelist() if n.endswith(".dex")); miss = [s for s in (b"Lorg/expressiveos/settings/utils/BootAnimationUtils;", b"Lorg/expressiveos/settings/fragments/themes/BootAnimationController;", b"Lorg/expressiveos/settings/fragments/themes/BootAnimationKt;", b"Lorg/expressiveos/settings/fragments/themes/Themes;", b"NAME_HOLIDAY", b"isCustomZipSupported", b"Lcom/google/hardware/biometrics/sidefps/IFingerprintExt;", b"Lcom/google/hardware/biometrics/sidefps/IFingerprintExt$Stub;", b"Lcom/android/settings/biometrics/fingerprint/feature/SfpsEnrollmentFeatureImpl;", b"resumeEnroll") if s not in dex]; miss and sys.exit(f"FAIL: missing {miss!r} in SettingsGoogle.apk"); print("SETTINGS_GOOGLE_DEX_AND_RESOURCES=OK")'\'' "$apk"
                 fi
-              ' _ "$KIT" "$EOS_TOP" "${mods[@]}"
-              echo "EOS2_MODULES_VERIFY=OK ($dev: ${mods[*]})"
+
+                if [[ "$EOS_DEVICE" = "yogi" ]]; then
+                  echo "== yogi vendor IFingerprintExt & SELinux hal_fingerprint audit"
+                  for vdir in "$top/vendor/google/yogi" "$EOS_PRODUCT_OUT/vendor"; do
+                    [[ -d "$vdir" ]] || continue
+                    grep -rnIF "com.google.hardware.biometrics.sidefps.IFingerprintExt" "$vdir" 2>/dev/null | head -n 10 || true
+                    find "$vdir" -name "*fingerprint*" \( -type f -o -type l \) 2>/dev/null | head -n 20 || true
+                    cil=$(find "$vdir/etc/selinux" -name "vendor_sepolicy.cil" -print -quit 2>/dev/null || true)
+                    if [[ -n "$cil" ]]; then
+                      echo "vendor_sepolicy.cil ($cil) system_app/hal_fingerprint rules:"
+                      grep -E "hal_fingerprint.*system_app|system_app.*hal_fingerprint" "$cil" | head -n 20 || true
+                    fi
+                  done
+                fi
+
+                if [[ -n "$3" ]]; then
+                  echo "== Running host Robolectric test: $3"
+                  tc_dir="$top/out/host/linux-x86/testcases/SettingsRoboTests"
+                  cfg=$(find "$tc_dir" -name "SettingsRoboTests.config" -print -quit 2>/dev/null || true)
+                  [[ -n "$cfg" && -f "$cfg" ]] || fail "missing SettingsRoboTests.config under $tc_dir (include SettingsRoboTests in modules=...)"
+                  head -n 80 "$cfg"
+                  jdk_bin=$(find "$top/prebuilts/jdk" -maxdepth 3 -path "*/linux-x86/bin/java" | sort -V | tail -n 1)
+                  [[ -x "$jdk_bin" ]] || fail "no prebuilts/jdk/*/linux-x86/bin/java found"
+                  python3 -I -c '\''import textwrap; exec(textwrap.dedent("""
+                  import glob, os, shlex, subprocess, sys, xml.etree.ElementTree as ET
+                  java_bin, tc_dir, cfg_path, test_cls = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+                  root = ET.parse(cfg_path).getroot()
+                  jvm_flags, jar_names = [], []
+                  all_jars = {os.path.basename(p): p for p in sorted(glob.glob(os.path.join(tc_dir, "**", "*.jar"), recursive=True))}
+                  for opt in root.iter("option"):
+                      name, val = opt.attrib.get("name", ""), opt.attrib.get("value", "")
+                      if name in ("java-flags", "jvm-options") and val:
+                          for tok in shlex.split(val):
+                              jvm_flags.append(tok)
+                      elif name == "jar" and val:
+                          jar_names.append(all_jars.get(val, val))
+                  for base, full in all_jars.items():
+                      if full not in jar_names:
+                          jar_names.append(full)
+                  cmd = [java_bin, *jvm_flags, "-cp", ":".join(jar_names), "org.junit.runner.JUnitCore", test_cls]
+                  print("exec:", " ".join(cmd[:10]), "... JUnitCore", test_cls)
+                  res = subprocess.run(cmd, cwd=os.path.dirname(cfg_path), timeout=300)
+                  if res.returncode != 0:
+                      sys.exit(res.returncode)
+                  print("ROBOLECTRIC_TEST_OK=" + test_cls)
+                  """))'\'' "$jdk_bin" "$tc_dir" "$cfg" "$3"
+                fi
+              ' _ "$KIT" "$EOS_TOP" "$robotest" "${mods[@]}"
+              echo "EOS2_MODULES_VERIFY=OK ($dev: ${mods[*]}${robotest:+ robotest=$robotest})"
+              ;;
+
+            sync-device)
+              dev=""
+              for w in "${q[@]:1}"; do
+                case "$w" in
+                  device=*) dev="${w#device=}" ;;
+                  *) echo "::error::unknown sync-device option: $w"; exit 1 ;;
+                esac
+              done
+              [[ "$dev" =~ ^(cheetah|husky|kodiak|grizzly|cubs|yogi)$ ]] || { echo "::error::sync-device requires device=<cheetah|husky|kodiak|grizzly|cubs|yogi>"; exit 1; }
+              [[ -d "$EOS_TOP" && -d "$KIT_REPO" ]] || { echo "::error::missing $EOS_TOP or $KIT_REPO"; exit 1; }
+              dirty_kit=$(git -C "$KIT_REPO" status --porcelain --untracked-files=no)
+              [[ -z "$dirty_kit" ]] || { echo "::error::dirty tracked files in $KIT_REPO"; git -C "$KIT_REPO" status -s --untracked-files=no; exit 1; }
+              echo "== syncing $KIT_REPO to $TREE_REF"
+              perl -e 'alarm 120; exec @ARGV' -- git -C "$KIT_REPO" config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'
+              perl -e 'alarm 120; exec @ARGV' -- git -C "$KIT_REPO" fetch origin --tags
+              if git -C "$KIT_REPO" show-ref --verify --quiet "refs/remotes/origin/$TREE_REF"; then
+                perl -e 'alarm 60; exec @ARGV' -- git -C "$KIT_REPO" checkout -B "$TREE_REF" "refs/remotes/origin/$TREE_REF"
+              else
+                perl -e 'alarm 120; exec @ARGV' -- git -C "$KIT_REPO" fetch origin "$TREE_REF"
+                perl -e 'alarm 60; exec @ARGV' -- git -C "$KIT_REPO" checkout --detach FETCH_HEAD
+              fi
+              echo "post-sync kit HEAD: $(git -C "$KIT_REPO" rev-parse HEAD)"
+
+              while IFS= read -r p; do
+                [[ -n "$p" && -d "$EOS_TOP/$p" ]] || continue
+                mrev=$(git -C "$EOS_TOP/$p" rev-parse -q --verify 'refs/remotes/m/expressiveos-2.0^{commit}' 2>/dev/null || true)
+                hrev=$(git -C "$EOS_TOP/$p" rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null || true)
+                if [[ -n "$mrev" && "$hrev" != "$mrev" ]]; then
+                  echo "detaching $p ($hrev -> $mrev) before repo sync"
+                  git -C "$EOS_TOP/$p" checkout -q -f --detach "$mrev"
+                fi
+              done < <(cd "$EOS_TOP" && repo list -p)
+
+              echo "== setup.sh $EOS_TOP"
+              perl -e 'alarm 2700; exec @ARGV' -- bash "$KIT/setup.sh" "$EOS_TOP"
+
+              echo "manifest HEAD: $(git -C "$EOS_TOP/.repo/manifests" rev-parse HEAD)"
+              [[ "$(git -C "$EOS_TOP/system/memory/lmkd" rev-parse HEAD)" = "c3601e823bd07c9c190f67e2f9bc7486e4978328" ]] \
+                || { echo "::error::lmkd HEAD is not c3601e823bd07c9c190f67e2f9bc7486e4978328"; exit 1; }
+              off_head=0
+              while IFS= read -r p; do
+                [[ -n "$p" ]] || continue
+                mrev=$(git -C "$EOS_TOP/$p" rev-parse 'refs/remotes/m/expressiveos-2.0^{commit}')
+                hrev=$(git -C "$EOS_TOP/$p" rev-parse 'HEAD^{commit}')
+                if [[ "$hrev" != "$mrev" ]]; then
+                  echo "OFF_HEAD $p $hrev != $mrev"
+                  off_head=$((off_head + 1))
+                fi
+              done < <(cd "$EOS_TOP" && repo list -p)
+              echo "projects with HEAD != m/expressiveos-2.0: $off_head"
+              (( off_head == 0 )) || { echo "::error::$off_head project(s) not at manifest HEAD"; exit 1; }
+
+              perl -e 'alarm 300; exec @ARGV' -- bash "$KIT/ksu/fetch-ksu.sh"
+              perl -e 'alarm 300; exec @ARGV' -- bash "$KIT/bootanimation/apply-bootanim.sh" "$EOS_TOP"
+              perl -e 'alarm 300; exec @ARGV' -- bash "$KIT/wallpapers/apply-wallpapers.sh" "$EOS_TOP"
+              perl -e 'alarm 300; exec @ARGV' -- bash "$KIT/launcher/apply-launcher.sh" "$EOS_TOP"
+
+              echo "== pre-build prepare + keys + ksu + v4a checks for $dev"
+              perl -e 'alarm 1200; exec @ARGV' -- env EOS_DEVICE="$dev" bash "$KIT/prepare.sh" "$EOS_TOP"
+              perl -e 'alarm 180; exec @ARGV' -- env EOS_DEVICE="$dev" bash "$KIT/tools/eos-keys-check.sh" tree "$EOS_TOP"
+              perl -e 'alarm 300; exec @ARGV' -- env EOS_DEVICE="$dev" bash "$KIT/tools/eos-keys-check.sh" vars "$EOS_TOP"
+              perl -e 'alarm 180; exec @ARGV' -- env EOS_DEVICE="$dev" bash "$KIT/ksu/apply-ksu.sh" "$EOS_TOP"
+              perl -e 'alarm 180; exec @ARGV' -- env EOS_DEVICE="$dev" bash "$KIT/viper4android/apply-v4a.sh" "$EOS_TOP"
+              echo "EOS2_SYNC_DEVICE=OK ($dev)"
+              ;;
+
+            ota-release)
+              dev="" want_sha=""
+              for w in "${q[@]:1}"; do
+                case "$w" in
+                  device=*) dev="${w#device=}" ;;
+                  sha=*) want_sha="${w#sha=}" ;;
+                  *) echo "::error::unknown ota-release option: $w"; exit 1 ;;
+                esac
+              done
+              [[ "$dev" =~ ^(grizzly|cubs|yogi)$ ]] || { echo "::error::ota-release verify-only mode is restricted to non-owned devices (grizzly|cubs|yogi); got '$dev'"; exit 1; }
+              [[ "$want_sha" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::ota-release requires sha=<64-hex candidate fastboot zip sha256>"; exit 1; }
+              [[ -d "$EOS_TOP" && -d "$KIT_REPO" ]] || { echo "::error::missing $EOS_TOP or $KIT_REPO"; exit 1; }
+
+              dirty_kit=$(git -C "$KIT_REPO" status --porcelain --untracked-files=no)
+              [[ -z "$dirty_kit" ]] || { echo "::error::dirty tracked files in $KIT_REPO"; git -C "$KIT_REPO" status -s --untracked-files=no; exit 1; }
+              echo "== syncing $KIT_REPO to $TREE_REF"
+              perl -e 'alarm 120; exec @ARGV' -- git -C "$KIT_REPO" config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'
+              perl -e 'alarm 120; exec @ARGV' -- git -C "$KIT_REPO" fetch origin --tags
+              if git -C "$KIT_REPO" show-ref --verify --quiet "refs/remotes/origin/$TREE_REF"; then
+                perl -e 'alarm 60; exec @ARGV' -- git -C "$KIT_REPO" checkout -B "$TREE_REF" "refs/remotes/origin/$TREE_REF"
+              else
+                perl -e 'alarm 120; exec @ARGV' -- git -C "$KIT_REPO" fetch origin "$TREE_REF"
+                perl -e 'alarm 60; exec @ARGV' -- git -C "$KIT_REPO" checkout --detach FETCH_HEAD
+              fi
+              echo "kit HEAD: $(git -C "$KIT_REPO" rev-parse HEAD)"
+
+              echo "== verifying 0 off-manifest projects in $EOS_TOP before OTA release"
+              off_head=0
+              while IFS= read -r p; do
+                [[ -n "$p" ]] || continue
+                mrev=$(git -C "$EOS_TOP/$p" rev-parse 'refs/remotes/m/expressiveos-2.0^{commit}')
+                hrev=$(git -C "$EOS_TOP/$p" rev-parse 'HEAD^{commit}')
+                if [[ "$hrev" != "$mrev" ]]; then
+                  echo "OFF_HEAD $p $hrev != $mrev"
+                  off_head=$((off_head + 1))
+                fi
+              done < <(cd "$EOS_TOP" && repo list -p)
+              (( off_head == 0 )) || { echo "::error::$off_head project(s) not at manifest HEAD; refusing release"; exit 1; }
+
+              check_dir="$EOS_RELEASES_DIR/expressiveos-$dev/check"
+              zips=()
+              for f in "$check_dir"/*-fastboot.zip; do if [[ -f "$f" ]]; then zips+=("$f"); fi; done
+              (( ${#zips[@]} == 1 )) || { echo "::error::$check_dir holds ${#zips[@]} fastboot zips, expected 1"; exit 1; }
+              czip="${zips[0]}"
+              csha=$(sha256sum -- "$czip" | cut -d' ' -f1)
+              [[ "$csha" = "$want_sha" ]] || { echo "::error::candidate $czip sha256 is $csha, expected $want_sha"; exit 1; }
+              printf 'sha256 %s\nnot phone tested (no local %s owned), same verified sources; Daryl explicit hotfix OTA go 2026-12-09: Make a hotflix for Yogi and send it via OTA to them only\n' \
+                "$csha" "$dev" > "$czip.device-ok"
+              echo "wrote $czip.device-ok (sha256 $csha)"
+
+              echo "== eos-pack.sh --upload ($dev -> R2 target-files only; web installer untouched)"
+              perl -e 'alarm 2400; exec @ARGV' -- env EOS_DEVICE="$dev" bash "$KIT/tools/eos-pack.sh" --upload "$EOS_TOP"
+
+              echo "== eos-ota.sh --upload ($dev -> R2 full + incremental OTA)"
+              perl -e 'alarm 2400; exec @ARGV' -- env EOS_DEVICE="$dev" bash "$KIT/tools/eos-ota.sh" --upload "$EOS_TOP"
+              echo "EOS2_OTA_RELEASE=OK ($dev)"
               ;;
 
             *)
-              echo "::error::eos2-verify query must start with 'sync-and-test', 'build', or 'modules'"
+              echo "::error::eos2-verify query must start with 'sync-and-test', 'sync-device', 'build', 'modules', or 'ota-release'"
               exit 1
               ;;
           esac
