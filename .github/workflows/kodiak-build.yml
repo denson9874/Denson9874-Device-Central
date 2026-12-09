@@ -1911,8 +1911,8 @@ jobs:
                     grep -rlF "com.google.hardware.biometrics.sidefps.IFingerprintExt" "$vdir" 2>/dev/null | head -n 10 || true
                     cil=$(find "$vdir/etc/selinux" -name "vendor_sepolicy.cil" -print -quit 2>/dev/null || true)
                     if [[ -n "$cil" ]]; then
-                      echo "vendor_sepolicy.cil ($cil) hal_fingerprint attributes:"
-                      grep -E "^\(typeattributeset hal_fingerprint" "$cil" | cut -c1-240 | head -n 10 || true
+                      echo "sepolicy ($cil + plat_sepolicy.cil) system_app/hal_fingerprint rules:"
+                      grep -hE "^\(typeattributeset hal_fingerprint|system_app.*hal_fingerprint|hal_fingerprint.*system_app" "$cil" "$EOS_PRODUCT_OUT/system/etc/selinux/plat_sepolicy.cil" 2>/dev/null | cut -c1-240 | head -n 15 || true
                     fi
                   done
                 fi
@@ -1949,33 +1949,28 @@ jobs:
                       if "android-all" not in base and full not in jar_names:
                           jar_names.append(full)
                   if use_robo_res:
-                      aa = []
-                      for sroot in (
-                          os.path.join(top_dir, "out/host/linux-x86/testcases"),
-                          tc_dir,
-                          os.path.join(top_dir, "out/soong/.intermediates/frameworks/base"),
-                          os.path.join(top_dir, "out/soong/.intermediates/external/robolectric"),
-                          os.path.join(top_dir, "prebuilts/misc/common/robolectric"),
-                      ):
-                          if os.path.isdir(sroot):
-                              aa.extend(sorted(glob.glob(os.path.join(sroot, "**", "*android-all*.jar"), recursive=True)))
-                      if aa:
-                          inst = [p for p in aa if "instrumented" in os.path.basename(p)]
-                          cp_aa = inst[-1] if inst else aa[-1]
-                          dep_dir = os.path.dirname(cp_aa)
-                          if cp_aa not in jar_names:
-                              jar_names.append(cp_aa)
-                          stub_apks = sorted(glob.glob(os.path.join(tc_dir, "**", "*.apk"), recursive=True))
-                          jvm_flags.extend([
-                              "-Drobolectric.offline=true",
-                              "-Drobolectric.logging=stdout",
-                              "-Drobolectric.resourcesMode=binary",
-                              "-Drobolectric.usePreinstrumentedJars=true",
-                              "-Drobolectric.dependency.dir=" + dep_dir,
-                              "-Djava.library.path=" + os.path.join(top_dir, "out/host/linux-x86/lib64"),
-                          ])
-                          if stub_apks:
-                              jvm_flags.append("-Dandroid.robolectric.apk=" + stub_apks[0])
+                      robo_deps = os.path.join(os.environ.get("RUNNER_TEMP", "/tmp"), "robo-deps")
+                      os.makedirs(robo_deps, exist_ok=True)
+                      cur_jars = sorted(glob.glob(os.path.join(top_dir, "out/soong/.intermediates", "**", "*current-robolectric-r0.jar"), recursive=True))
+                      sdk17_jar = os.path.join(top_dir, "prebuilts/misc/common/robolectric/android-all/android-all-17-robolectric-15733970.jar")
+                      src_aa = cur_jars[-1] if cur_jars else sdk17_jar
+                      for alias in ("android-all-current-robolectric-r0.jar", "android-all-instrumented-current-robolectric-r0.jar"):
+                          dst = os.path.join(robo_deps, alias)
+                          if os.path.lexists(dst):
+                              os.unlink(dst)
+                          os.symlink(src_aa, dst)
+                      if src_aa not in jar_names:
+                          jar_names.append(src_aa)
+                      stub_apks = sorted(glob.glob(os.path.join(tc_dir, "**", "*.apk"), recursive=True))
+                      jvm_flags.extend([
+                          "-Drobolectric.offline=true",
+                          "-Drobolectric.logging=stdout",
+                          "-Drobolectric.resourcesMode=binary",
+                          "-Drobolectric.dependency.dir=" + robo_deps,
+                          "-Djava.library.path=" + os.path.join(top_dir, "out/host/linux-x86/lib64"),
+                      ])
+                      if stub_apks:
+                          jvm_flags.append("-Dandroid.robolectric.apk=" + stub_apks[0])
                   cmd = [java_bin, *jvm_flags, "-cp", ":".join(jar_names), "org.junit.runner.JUnitCore", test_cls]
                   print("exec:", java_bin, "... jars=", len(jar_names), "JUnitCore", test_cls)
                   res = subprocess.run(cmd, cwd=os.path.dirname(cfg_path), timeout=300)
