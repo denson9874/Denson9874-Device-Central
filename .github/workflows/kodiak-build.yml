@@ -1949,16 +1949,24 @@ jobs:
                       if "android-all" not in base and full not in jar_names:
                           jar_names.append(full)
                   if use_robo_res:
-                      aa = sorted(glob.glob(os.path.join(tc_dir, "**", "android-all*.jar"), recursive=True))
+                      aa = sorted(glob.glob(os.path.join(top_dir, "out/host/linux-x86/testcases/android-all", "**", "android-all*.jar"), recursive=True))
                       if not aa:
-                          aa = sorted(glob.glob(os.path.join(top_dir, "out/host/linux-x86/testcases/android-all", "**", "android-all*.jar"), recursive=True))
+                          aa = sorted(glob.glob(os.path.join(tc_dir, "**", "android-all*.jar"), recursive=True))
+                      if not aa:
+                          aa = sorted(glob.glob(os.path.join(top_dir, "out/soong/.intermediates/external/robolectric", "**", "android-all*.jar"), recursive=True))
                       if aa:
+                          dep_dir = os.path.dirname(aa[-1])
+                          inst = [p for p in aa if "instrumented" in os.path.basename(p)]
+                          cp_aa = inst[-1] if inst else aa[-1]
+                          if cp_aa not in jar_names:
+                              jar_names.append(cp_aa)
                           jvm_flags.extend([
                               "-Drobolectric.offline=true",
                               "-Drobolectric.logging=stdout",
                               "-Drobolectric.resourcesMode=binary",
                               "-Drobolectric.usePreinstrumentedJars=true",
-                              "-Drobolectric.dependency.dir=" + os.path.dirname(aa[0]),
+                              "-Drobolectric.dependency.dir=" + dep_dir,
+                              "-Djava.library.path=" + os.path.join(top_dir, "out/host/linux-x86/lib64"),
                           ])
                   cmd = [java_bin, *jvm_flags, "-cp", ":".join(jar_names), "org.junit.runner.JUnitCore", test_cls]
                   print("exec:", java_bin, "... jars=", len(jar_names), "JUnitCore", test_cls)
