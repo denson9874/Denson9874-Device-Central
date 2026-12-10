@@ -9,9 +9,12 @@ the release notes). `EOS_KSU=none` ships the stock boot and no root.
 
 ## How it works
 
-- **The kernel.** `ksu.conf` pins one Wild release (`r22`) and, per KMI, its BakaSU AnyKernel3 zip
+- **The kernel.** `ksu.conf` pins one Wild release (`r23`, BakaSU kernel version `35262`) and, per KMI, its BakaSU AnyKernel3 zip
   (SHA-256 as GitHub lists it) and the `Linux version` its `Image` must say. `fetch-ksu.sh` downloads
   them to `~/android-dt/wild/<version>/` and unpacks each `Image` to `<kmi>/Image`.
+  - **Never use "Direct install" inside the BakaSU manager:** root is already built into Wild's `boot.img`
+    kernel, and `init_boot` must stay stock (`ksu-check.sh images`). Running "Direct install" in the
+    manager patches an LKM (`kernelsu.ko`) into `init_boot` on top of GKI root.
   - cheetah and husky (`android14-6.1`): `6.1.162-android14-2026-03`, the sublevel our gs-6.1 kernel
     builds, so the vendor modules from that build load into it. Booted on cheetah 2026-11-14.
   - The Pixel 11s (`android16-6.12`): `6.12.92-android16-2026-09`, booted on kodiak 2026-11-14.
