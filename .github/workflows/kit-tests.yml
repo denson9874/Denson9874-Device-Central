@@ -76,6 +76,15 @@ jobs:
           apksigner verify --print-certs "$L_OUT/files/ExpressiveLauncher.apk" | grep -F "certificate SHA-256 digest: $cert_want"
           echo "APKSIGNER_CHECK=OK"
 
+      - name: Verify ViPER4Android RE release pins (fetch-v4a.sh + apksigner)
+        run: |
+          V_OUT=$(mktemp -d /tmp/v4a-verify.XXXXXX)
+          trap 'rm -rf -- "$V_OUT"' EXIT
+          perl -e 'alarm 180; exec @ARGV' -- bash expressiveos-cheetah/viper4android/fetch-v4a.sh --out "$V_OUT/files"
+          cert_want=$(sed -n 's/^V4A_APP_CERT_SHA256=//p' expressiveos-cheetah/viper4android/v4a.conf)
+          apksigner verify --print-certs "$V_OUT/files/ViPER4Android.apk" | grep -F "certificate SHA-256 digest: $cert_want"
+          echo "V4A_PIN_CHECK=OK"
+
       - name: Verify release notes exist and render within 200-line limit for all 6 phones
         run: |
           RN_TMP=$(mktemp -d /tmp/relnotes-verify.XXXXXX)

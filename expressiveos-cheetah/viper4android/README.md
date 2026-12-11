@@ -19,10 +19,10 @@ leads out of the tree through a symlink, and a `frameworks/av` whose git folder 
 
 | On the phone | What it is | Source |
 |---|---|---|
-| `/system_ext/priv-app/ViPER4Android/ViPER4Android.apk` | ViPER4Android 2.1.1 (`com.llsl.viper4android`), byte for byte, signed by upstream | [likelikeslike/ViPER4Android](https://github.com/likelikeslike/ViPER4Android) release `2.1.1` |
+| `/system_ext/priv-app/ViPER4Android/ViPER4Android.apk` | ViPER4Android 2.1.2 (`com.llsl.viper4android`), byte for byte, signed by upstream | [likelikeslike/ViPER4Android](https://github.com/likelikeslike/ViPER4Android) release `2.1.2` |
 | `/system_ext/etc/permissions/privapp-permissions-com.llsl.viper4android.xml` | Grants `MODIFY_AUDIO_ROUTING`, the app's only privileged permission | this kit |
 | `/system_ext/etc/sysconfig/hiddenapi-com.llsl.viper4android.xml` | Lifts hidden-API restrictions for the app | this kit |
-| `/vendor/lib64/soundfx/libv4a_re.so` | The driver, `common/files/libv4a_re_arm64-v8a.so` from the **non-AIDL** module zip, unstripped | [likelikeslike/ViPERFX_RE](https://github.com/likelikeslike/ViPERFX_RE) release `v2.1.1` |
+| `/vendor/lib64/soundfx/libv4a_re.so` | The driver, `common/files/libv4a_re_arm64-v8a.so` from the **non-AIDL** module zip, unstripped | [likelikeslike/ViPERFX_RE](https://github.com/likelikeslike/ViPERFX_RE) release `v2.1.2` |
 | Licence texts in the vendor and system_ext NOTICE files | GPL-3.0 (app), the zip's GPL-2.0, `NOTICE.viperdsp`, `NOTICE.pffft` | `tree/Android.bp` license modules |
 
 Why it is put together this way:
@@ -68,7 +68,7 @@ Evolution X's libeffects loader never run there, so husky gets upstream's AIDL d
 
 | On the phone | What it is | Source |
 |---|---|---|
-| `/vendor/lib64/soundfx/libv4a_aidl.so` | `common/files/libv4a_aidl_arm64-v8a.so` from the **AIDL** module zip, unstripped | [likelikeslike/ViPERFX_RE](https://github.com/likelikeslike/ViPERFX_RE) release `v2.1.1`, `ViPER4Android-RE-AIDL-v2.1.1.zip` |
+| `/vendor/lib64/soundfx/libv4a_aidl.so` | `common/files/libv4a_aidl_arm64-v8a.so` from the **AIDL** module zip, unstripped | [likelikeslike/ViPERFX_RE](https://github.com/likelikeslike/ViPERFX_RE) release `v2.1.2`, `ViPER4Android-RE-AIDL-v2.1.2.zip` |
 | `/vendor/etc/audio_effects_config.xml` | The zip's `common/audio_effects_config.xml`, unchanged: library `v4a_aidl`, ViPER's effect, applied on USB and remote-submix outputs | same zip |
 | The app, its two XMLs, the vendor and system_ext NOTICE files | As on cheetah (no `libv4a_re.so`, no GPL-2.0: the AIDL zip has no LICENSE) | as above |
 
@@ -181,7 +181,7 @@ AIDL driver over Google's stock vendor, above). So:
 | File | What it does |
 |---|---|
 | `v4a.conf` | The pins (below), sourced by every script |
-| `fetch-v4a.sh [--out <dir>]` | Downloads the APK, the app's LICENSE and the driver zip into `~/android-dt/v4a/` (`V4A_CACHE` overrides it) and checks them: sizes and SHA-256, the APK's package, version, v2 signer, permissions and uses-library tags (`tools/apk-info.py`, no build tools needed), then extracts only the arm64 library and LICENSE (`unzip -j`) into a fresh temporary folder and checks those. A download is renamed into the cache only once it matches; a cached file that doesn't match is deleted. `V4A_OFFLINE=1` never downloads. With `--out`, the four verified files appear in `<dir>` only when everything passed. It also downloads the AIDL zip and checks the AIDL library and config it extracts. Last line `V4A_FETCH=OK app=2.1.1 fx=v2.1.1 aidl=...` |
+| `fetch-v4a.sh [--out <dir>]` | Downloads the APK, the app's LICENSE and the driver zip into `~/android-dt/v4a/` (`V4A_CACHE` overrides it) and checks them: sizes and SHA-256, the APK's package, version, v2 signer, permissions and uses-library tags (`tools/apk-info.py`, no build tools needed), then extracts only the arm64 library and LICENSE (`unzip -j`) into a fresh temporary folder and checks those. A download is renamed into the cache only once it matches; a cached file that doesn't match is deleted. `V4A_OFFLINE=1` never downloads. With `--out`, the four verified files appear in `<dir>` only when everything passed. It also downloads the AIDL zip and checks the AIDL library and config it extracts. Last line `V4A_FETCH=OK app=2.1.2 fx=v2.1.2 aidl=...` |
 | `apply-v4a.sh [top]` | Default `~/expressiveos`. Fetches, stages `tree/` and the verified files into `vendor/extra/viper4android` (removes `Android.bp` and `Android.mk` first, copies the rest, writes them last only when every copy worked, and removes files the kit no longer ships), adds `$(call inherit-product, vendor/extra/viper4android/viper4android.mk)` to `vendor/extra/product.mk` if that line isn't there at the top level (creating the file if needed; it fails if the line is only inside an `ifeq`/`ifdef`/`define` block), puts `patches/frameworks_av/` in with `lib.sh`'s `am_patches`, as `apply.sh` does the tree's own patches (on ExpressiveOS's manifest, frameworks/av is ExpressiveOS's `frameworks_av` fork, which has both as commits: they're only checked, and a missing one or one changed in place fails; on another manifest they're local commits, `git am --3way`, skipping a patch whose subject is already in the log; it refuses to start while frameworks/av has a `git am` or rebase in progress, aborts only its own `am` on a conflict, and fails if `git am` makes no commit because the change is already there), then runs `tools/v4a-check.sh tree`. A second run changes nothing. Last line `V4A_APPLY=OK ... driver=hidl` (cheetah), `driver=aidl` (husky) or `driver=aidl-overlay` (kodiak) |
 | `tree/` | What lands in `vendor/extra/viper4android`: `Android.bp`, `viper4android.mk`, the two XMLs, `NOTICE.viperdsp`, `NOTICE.pffft`, a `README.md` with the sources and credits, and for the overlay `Android.mk`, `init.viper4android.rc`, `viper4android.te`, `file_contexts`, `service_contexts` and `property_contexts` (the policy files sit in the same folder, which kodiak's product names as a policy folder) |
 | `patches/frameworks_av/` | The two fixes below |
@@ -277,18 +277,21 @@ its last line is `V4A_CHECK=OK`.
 
 | What | Value |
 |---|---|
-| App release | ViPER4Android `2.1.1`, tag `2.1.1` = `dfcbda7bceb01b7f3a77e092083311181768278c` |
-| App URL | https://github.com/likelikeslike/ViPER4Android/releases/download/2.1.1/ViPER4Android-2.1.1.apk |
-| App sha256 / size | `b60a8e38c4abf00b5e3f0d4802732bf1dc8679047cc9471fb36bf74a9c572cba` / 3,845,789 bytes |
+| App release | ViPER4Android `2.1.2`, tag `2.1.2` = `99dcea9bb001e9b756659bce1702be92e1234e4a` |
+| App URL | https://github.com/likelikeslike/ViPER4Android/releases/download/2.1.2/ViPER4Android-2.1.2.apk |
+| App sha256 / size | `e53c3b9d6594e74961e66997a1b8b54736dfc0748f283a2ad47a384e8d3d9bae` / 3,843,705 bytes |
 | App signer (v2 only) | certificate sha256 `0edfb18ea10326bded7d15d84b919b0c75a610554b394aa955f345dfdc14c35f` (CN=ViPER4Android, O=LLSL) |
-| App package / version | `com.llsl.viper4android`, versionName 2.1.1, versionCode 1 |
-| App LICENSE | https://raw.githubusercontent.com/likelikeslike/ViPER4Android/2.1.1/LICENSE, sha256 `3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986` (GPLv3) |
+| App package / version | `com.llsl.viper4android`, versionName 2.1.2, versionCode 1 |
+| App LICENSE | https://raw.githubusercontent.com/likelikeslike/ViPER4Android/2.1.2/LICENSE, sha256 `3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986` (GPLv3) |
 | App permissions | `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_SPECIAL_USE`, `MODIFY_AUDIO_SETTINGS`, `RECEIVE_BOOT_COMPLETED`, `POST_NOTIFICATIONS`, `MODIFY_AUDIO_ROUTING`, `INTERNET`, `REQUEST_INSTALL_PACKAGES`, `QUERY_ALL_PACKAGES`, `com.llsl.viper4android.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`; only `MODIFY_AUDIO_ROUTING` is privileged |
 | App uses-library | `androidx.window.extensions`, `androidx.window.sidecar`, both `required="false"` |
-| Driver release | ViPERFX_RE `v2.1.1`, tag = `32587b138eb915d6252ccbebd8a86d05af778957`, ViPERDSP submodule [likelikeslike/ViPERDSP](https://github.com/likelikeslike/ViPERDSP) at `6fc1f1b8b2123c8cc49f3b3c7c7d5fbbf8a60933` |
-| Driver zip URL | https://github.com/likelikeslike/ViPERFX_RE/releases/download/v2.1.1/ViPER4Android-RE-v2.1.1.zip |
-| Driver zip sha256 / size | `c8f769f9d9f470e47f8278d69615c899d54af3916d10291d853fbd299ee847a2` / 618,433 bytes |
-| Library | member `common/files/libv4a_re_arm64-v8a.so`, sha256 `79d058309902ec3a7ac96e225cf052aefe950d8a904a7f405e633916284cd31b`, 653,400 bytes, reports version code 20261009 |
+| Driver release | ViPERFX_RE `v2.1.2`, tag = `997a6e97e65543965fac4c90a91f4ad11bda7ed1`, ViPERDSP submodule [likelikeslike/ViPERDSP](https://github.com/likelikeslike/ViPERDSP) at `f515736383586c6cc62990a517b8d1b809b92d03` |
+| Driver zip URL | https://github.com/likelikeslike/ViPERFX_RE/releases/download/v2.1.2/ViPER4Android-RE-v2.1.2.zip |
+| Driver zip sha256 / size | `16155702c772c4ba68b2dd0bd8c0b3cc5c0d2811b8e9bf4fca99ebd1343342f3` / 618,428 bytes |
+| Library | member `common/files/libv4a_re_arm64-v8a.so`, sha256 `ad0c7978e9076f9f4b2f4a4869e2e9144d56a02b89f013f0885deb7be452177b`, 653,400 bytes, reports version code 20261116 |
+| AIDL zip URL | https://github.com/likelikeslike/ViPERFX_RE/releases/download/v2.1.2/ViPER4Android-RE-AIDL-v2.1.2.zip |
+| AIDL zip sha256 / size | `2f3393663894b58b8f9e6d8895922eb9c2607745541588546ce0354317020a35` / 938,331 bytes |
+| AIDL library | member `common/files/libv4a_aidl_arm64-v8a.so`, sha256 `c0cf4393852a5b88e8a808fafb8b501a86fda5005843db31d60792e96c57fa08`, 1,526,560 bytes |
 | Zip LICENSE | sha256 `8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643` (GPLv2) |
 
 To move to a new release, change a whole block in `v4a.conf` from the release page and the tag, run
@@ -331,8 +334,8 @@ exactly one v4a library line. Not done, because it isn't needed today.
   registration, but under KernelSU the module still remounts the effects config and restarts audio at
   every boot. The AIDL zip refuses to install on this phone anyway. Quick check that nothing patches the
   config: `adb shell grep -c v4a /vendor/etc/audio_effects.xml` should print `0`.
-- Is the driver working? Open ViPER4Android, then menu > Driver Status: it should show Version v2.1.1,
-  Version Code 20261009, an Architecture, and Streaming: Active while something plays. "Driver not
+- Is the driver working? Open ViPER4Android, then menu > Driver Status: it should show Version v2.1.2,
+  Version Code 20261116, an Architecture, and Streaming: Active while something plays. "Driver not
   found" means the library didn't load; report it with `adb logcat -b all -d -s EffectsFactory`.
 - Nothing is processed until you turn on the master switch in the app (it's off at first). After that
   the app starts itself at boot.
@@ -376,7 +379,7 @@ exactly one v4a library line. Not done, because it isn't needed today.
 - **Credits:** pittvandewitt, MrWhite214, Zackptg5, Martmists, Iscle and llsl (ViPER4Android RE);
   likelikeslike (the app, ViPERFX_RE and ViPERDSP); Zhuhang and ViPER520 (the original ViPER4Android).
 - **Sources with every release:** host, next to each release on SourceForge, the app's source at tag
-  `2.1.1` and ViPERFX_RE at tag `v2.1.1` with its ViPERDSP submodule at `6fc1f1b`, plus this kit (the
+  `2.1.2` and ViPERFX_RE at tag `v2.1.2` with its ViPERDSP submodule at `f515736`, plus this kit (the
   frameworks/av patches). Don't rely on links to upstream alone: upstream can disappear.
 
 ## Risks
