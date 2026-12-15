@@ -95,41 +95,39 @@ def detect_caller_harness(env: Optional[Dict[str, str]] = None) -> str:
     explicit = str(e.get("EOS_CALLER_HARNESS") or "").strip().lower()
     if explicit in ("claude", "antigravity"):
         return explicit
+    caller_model = str(e.get("EOS_CALLER_MODEL") or "").strip().lower()
+    if caller_model.startswith("claude"):
+        return "claude"
     if e.get("CLAUDECODE") or e.get("CLAUDE_CODE_ENTRYPOINT"):
         return "claude"
     return "antigravity"
 
 
-def build_default_reviewer_cmd(caller_harness: str) -> List[str]:
-    prompt = "Audit the ExpressiveOS git diff packet supplied on stdin and return the JSON verdict."
-    if caller_harness.strip().lower() == "claude":
-        full_prompt = f"{ADVERSARIAL_SYSTEM_PROMPT}\n\n{prompt}"
-        return [
-            str(DEFAULT_AGY_BIN),
-            "-p",
-            "--mode",
-            "plan",
-            "--disable-slash-commands",
-            "--output-format",
-            "json",
-            "--json-schema",
-            json.dumps(REVIEW_JSON_SCHEMA),
-            full_prompt,
-        ]
+def build_default_reviewer_cmd(caller_harness: str, packet_path: Optional[Path] = None) -> List[str]:
+    is_claude_caller = caller_harness.strip().lower() == "claude"
+    target_model = "gemini-4-carbon-high" if is_claude_caller else "claude-opus-5-5-high"
+    loc_hint = (
+        f"Read the complete git diff review packet at `{packet_path}` and inspect any referenced files in this repository as needed."
+        if packet_path is not None
+        else "Audit the ExpressiveOS git diff packet in `.reference/reports/cockpit-diff-packet.md`."
+    )
+    full_prompt = (
+        f"{ADVERSARIAL_SYSTEM_PROMPT}\n\n"
+        f"{loc_hint}\n"
+        "You are being invoked BY `cockpit-review.sh` as the independent opposite-model auditor. "
+        "Perform the real code review now and return ONLY valid JSON matching `--json-schema`."
+    )
     return [
-        str(DEFAULT_CLAUDE_BIN),
-        "-p",
-        "--no-session-persistence",
+        str(DEFAULT_AGY_BIN),
+        "--model",
+        target_model,
+        "--sandbox",
         "--disable-slash-commands",
-        "--tools",
-        "",
         "--output-format",
         "json",
         "--json-schema",
         json.dumps(REVIEW_JSON_SCHEMA),
-        "--system-prompt",
-        ADVERSARIAL_SYSTEM_PROMPT,
-        prompt,
+        f"-p={full_prompt}",
     ]
 
 
@@ -313,6 +311,8 @@ def _parse_reviewer_output(raw_stdout: str) -> Dict[str, object]:
         raise ValueError("Reviewer stdout JSON is not an object")
     if outer.get("is_error") is True:
         raise ValueError(f"Reviewer CLI reported error: {outer.get('result') or outer}")
+    if outer.get("status") not in (None, "SUCCESS"):
+        raise ValueError(f"Reviewer CLI non-SUCCESS status ({outer.get('status')}): {outer.get('response') or outer}")
 
     candidate: object = outer
     if "verdict" not in outer:
@@ -501,12 +501,13 @@ def run_review(
         _write_scorecard_files(repo, cockpit_root, card)
         return card
 
-    cmd = reviewer_cmd or build_default_reviewer_cmd(caller_harness)
+    cmd = reviewer_cmd or build_default_reviewer_cmd(caller_harness, packet_path=packet_path)
 
     try:
         proc = subprocess.run(
             cmd,
             input=packet,
+            cwd=str(repo),
             capture_output=True,
             text=True,
             timeout=timeout_sec,

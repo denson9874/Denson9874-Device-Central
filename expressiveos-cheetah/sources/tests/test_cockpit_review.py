@@ -209,11 +209,39 @@ class TestCockpitReview(unittest.TestCase):
 
     def test_claude_caller_autodetects_env_and_builds_agy_reviewer_cmd(self):
         self.assertEqual(cr.detect_caller_harness({"CLAUDECODE": "1"}), "claude")
+        self.assertEqual(cr.detect_caller_harness({"EOS_CALLER_MODEL": "claude-opus-5-5-high"}), "claude")
         self.assertEqual(cr.detect_caller_harness({}), "antigravity")
-        cmd_for_claude = cr.build_default_reviewer_cmd("claude")
-        self.assertIn("agy", Path(cmd_for_claude[0]).name)
-        cmd_for_agy = cr.build_default_reviewer_cmd("antigravity")
-        self.assertEqual(Path(cmd_for_agy[0]).name, "claude")
+
+        packet_file = self.td / "sample-packet.md"
+        packet_file.write_text("# Diff Packet\n", encoding="utf-8")
+
+        # Gemini/Antigravity caller -> audited via Ultra `agy --model claude-opus-5-5-high` with `-p=...`
+        cmd_for_agy = cr.build_default_reviewer_cmd("antigravity", packet_path=packet_file)
+        self.assertEqual(Path(cmd_for_agy[0]).name, "agy")
+        self.assertIn("claude-opus-5-5-high", cmd_for_agy)
+        self.assertTrue(any(a.startswith("-p=") and str(packet_file) in a for a in cmd_for_agy))
+
+        # Claude caller -> audited via Ultra `agy --model gemini-4-carbon-high` with `-p=...`
+        cmd_for_claude = cr.build_default_reviewer_cmd("claude", packet_path=packet_file)
+        self.assertEqual(Path(cmd_for_claude[0]).name, "agy")
+        self.assertIn("gemini-4-carbon-high", cmd_for_claude)
+        self.assertTrue(any(a.startswith("-p=") and str(packet_file) in a for a in cmd_for_claude))
+
+        # agy JSON envelope (`status: "SUCCESS"`, `structured_output`) parses cleanly, and non-SUCCESS fails closed
+        agy_env = {
+            "status": "SUCCESS",
+            "structured_output": {
+                "verdict": "GO",
+                "plain_summary": "Clean change.",
+                "blast_radius": "Kit CLI only.",
+                "blockers": [],
+                "risks": [],
+            },
+        }
+        parsed = cr._parse_reviewer_output(json.dumps(agy_env))
+        self.assertEqual(parsed["verdict"], "GO")
+        with self.assertRaises(ValueError):
+            cr._parse_reviewer_output(json.dumps({"status": "ERROR", "response": "quota error"}))
 
     def test_empty_or_base_head_diff_fails_closed_no_go(self):
         repo = _make_feature_repo(self.td)
