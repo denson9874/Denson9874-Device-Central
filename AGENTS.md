@@ -1,7 +1,7 @@
 # ExpressiveOS Workspace Invariants
 
 ## 1. Repository & Worktree Safety
-- **Pinned Root (`/Users/densond/Developer/ExpressiveOS`):** Intentionally pinned on `evolution/kodiak-port` with local handoff/triage files (`HANDOFF.md`, `bugfix.md`, `COMMUNITY_TRIAGE.md`). **NEVER** run `git pull`, `git reset --hard`, `git stash`, `git checkout`, `git switch`, `git restore`, or `git clean` here. For active kit/CI/Workers work, create an isolated worktree off `origin/main` (`git -C /Users/densond/Developer/ExpressiveOS worktree add -b <branch> rom_build/<name> origin/main`) — do not reuse `rom_build/kit-silk-aurora` (active feature branch) or local `main` (checked out in `ExpressiveOS-sukisu`).
+- **Pinned Root (`/Users/densond/Developer/ExpressiveOS`):** Intentionally pinned on `evolution/kodiak-port` with local handoff/triage files (`HANDOFF.md`, `bugfix.md`, `COMMUNITY_TRIAGE.md`). **NEVER** run `git pull`, `git reset --hard`, `git stash`, `git checkout`, `git switch`, `git restore`, or `git clean` here. Active work runs in the clean multi-root VS Code cockpit (`/Users/densond/Developer/eos-cockpit/` via `/Users/densond/Developer/ExpressiveOS-Cockpit.code-workspace`) or an isolated worktree off `origin/main` — never commit directly on `main` or `expressiveos-2.0`.
 - **Multi-org layout (`ExpressiveOS/manifest`, branch `expressiveos-2.0`, AOSP `android-17.0.0_r1` + ASB):**
   - `ExpressiveOS` (`remote="expressiveos"`): `manifest`, `blobs` (Git LFS store — never move), core/frameworks/apps/vendor/GMS.
   - `ExpressiveOS-Devices` (`remote="expressiveos-devices"`): `device_google_*`, `hardware_google_*`, `vendor_google_{cheetah,husky}`.
@@ -11,9 +11,9 @@
 - **Never commit or print secrets:** `keybox.xml`, `custom.pif.prop`, `*.pk8`, `*.jks`, `*.keystore`, `*.p12`, `.dev.vars`, `.env`, tokens. Always inspect `git diff --cached` before pushing.
 
 ## 2. Standing Consent & Scope Rules
-- **Never merge PRs or push directly to `main`.** Open Draft PRs with `--draft` first (`gh pr create --draft ...`); Daryl merges every repo himself.
-- **Explicit approval in Daryl's own words is required before:** flashing any phone, `eos-pack.sh --upload` / `--testers`, `eos-ota.sh --upload`, OTA feed merges, `cf deploy` / `npm run deploy`, `server-cleanup`, `eos-keys-move.sh move`, or any XDA/Telegram post.
-- **No root / no keybox sourcing:** No KernelSU/root in the ROM; maintain existing ROM code only; never source keyboxes, tune spoofing for DEVICE/STRONG, or claim Wallet/Play Integrity in release notes.
+- **Two-Model Scorecard Gate on PRs:** Never push or commit directly to `main` or `expressiveos-2.0`. Open Draft PRs with `--draft` first (`gh pr create --draft ...`). Before merging any component PR (`gh pr merge`), run `expressiveos-cheetah/tools/cockpit-review.sh` to generate a clean-tree, commit-SHA-matched opposite-model `VERDICT: GO` Plain-English Scorecard (`.reference/reports/latest-scorecard.json` + `.md`). `expressiveos_ota` live feed merges **always** require Daryl's explicit approval in his own words.
+- **Explicit approval in Daryl's own words is required before:** flashing any phone, `eos-pack.sh --upload` / `--testers`, `eos-ota.sh --upload`, `expressiveos_ota` feed merges, `cf deploy` / `npm run deploy`, `server-cleanup`, `eos-keys-move.sh move`, local `disk-reclaim`, or any XDA/Telegram post.
+- **No Play Integrity / RKP Exploit Support (Daryl, Matt, and Loïc Aligned):** No KernelSU/root in the ROM. Methods of passing Play Integrity, Tricky Store Keystore hooks, PIF spoofing, or RKP exploits are **not supported** in ExpressiveOS (users seeking those must use external solutions). Never source keyboxes, tune spoofing for verdicts, or claim Wallet/Play Integrity in release notes. Engineering focus is 100% on stability, clean code, and 0 crashes on delivery.
 - **Operations:** All times/ETAs in US Eastern (`TZ=America/New_York date`). Never suggest disabling work VPN or ask for PINs/passwords. Fork changes happen via a fork commit + manifest bump, never a kit patch against our own fork.
 
 ## 3. Verification Gates (Mandatory Timeouts)
