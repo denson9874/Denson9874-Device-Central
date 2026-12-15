@@ -1,0 +1,588 @@
+#!/usr/bin/env python3
+"""Automated Two-Model Cross-Review & Plain-English Owner Scorecard generator."""
+
+from __future__ import annotations
+
+import argparse
+import ast
+import json
+import os
+import re
+import subprocess
+import sys
+from dataclasses import asdict, dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Dict, List, Optional
+from zoneinfo import ZoneInfo
+
+DEFAULT_COCKPIT_ROOT = Path("/Users/densond/Developer/eos-cockpit")
+DEFAULT_CLAUDE_BIN = Path("/opt/homebrew/bin/claude")
+
+SECRET_FILE_RE = re.compile(
+    r"(?:^|/)(?:keybox\.xml|custom\.pif\.prop|\.dev\.vars|\.env(?:\.[^/]+)?|"
+    r"id_rsa|id_ed25519|.*\.(?:pk8|jks|keystore|p12))$",
+    re.IGNORECASE,
+)
+
+REVIEW_JSON_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "verdict": {"type": "string", "enum": ["GO", "NO-GO"]},
+        "plain_summary": {"type": "string"},
+        "blast_radius": {"type": "string"},
+        "blockers": {"type": "array", "items": {"type": "string"}},
+        "risks": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": ["verdict", "plain_summary", "blast_radius", "blockers", "risks"],
+    "additionalProperties": False,
+}
+
+ADVERSARIAL_SYSTEM_PROMPT = """You are an independent, adversarial Android 17 (API 37) & systems code reviewer for ExpressiveOS.
+Your human partner relies on your verdict in plain English rather than reading raw diffs himself.
+
+Standing project invariants you MUST enforce:
+1. ZERO CRASHES ON DELIVERY: Flag as a BLOCKER (`verdict: "NO-GO"`) any unguarded null dereference, `system_server` recursion (e.g. `ComputerEngine` re-entrancy), `framework-res` private resource ID shift before public/prebuilt-referenced resources, R8 `ClassLoaderFilter` plugin descriptor mutation, missing `privapp-permissions` entry for privileged permissions, SELinux `neverallow` risk, kernel vs vendor module ABI mismatch, or shell/Python command lacking timeout/error handling.
+2. NO PLAY INTEGRITY / RKP EXPLOIT SUPPORT: ExpressiveOS does NOT support Play Integrity bypasses, Tricky Store Keystore hooks, PIF fingerprint spoofing, keybox fetching, or RKP exploits. Flag any addition or tuning of attestation-bypass / spoofing logic as a BLOCKER (`verdict: "NO-GO"`).
+3. PLAIN ENGLISH FOR OWNER: Write `plain_summary` (1-2 clear sentences explaining what user/developer problem this fixes without code jargon) and `blast_radius` (which tool, app, or Android partition is affected and what could go wrong if broken).
+4. Return ONLY valid JSON matching the requested schema (`verdict`, `plain_summary`, `blast_radius`, `blockers`, `risks`). If `blockers` is non-empty, `verdict` MUST be `"NO-GO"`.
+"""
+
+
+@dataclass
+class GateResult:
+    passed: bool
+    checks: List[Dict[str, object]] = field(default_factory=list)
+    changed_files: List[str] = field(default_factory=list)
+
+
+@dataclass
+class Scorecard:
+    repo: str
+    branch: str
+    base_ref: str
+    head_sha: str
+    dirty: bool
+    deterministic_gates_passed: bool
+    caller_harness: str
+    reviewer_harness: str
+    verdict: str
+    plain_summary: str
+    blast_radius: str
+    blockers: List[str] = field(default_factory=list)
+    risks: List[str] = field(default_factory=list)
+    checks: List[Dict[str, object]] = field(default_factory=list)
+    timestamp_et: str = ""
+
+
+def _git(repo: Path, *args: str, timeout: int = 30) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", "-C", str(repo), *args],
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+    )
+
+
+def _now_et() -> str:
+    return datetime.now(ZoneInfo("America/New_York")).strftime("%Y-%m-%d %H:%M:%S %Z")
+
+
+def _find_boot_safety_script(repo_path: Path, cockpit_root: Path) -> Optional[Path]:
+    rel = Path(".agents/skills/expressive-os-platform-audit/scripts/check-boot-safety.py")
+    candidates = [
+        repo_path / rel,
+        cockpit_root / "device-central" / rel,
+        Path(__file__).resolve().parents[2] / rel,
+    ]
+    return next((p for p in candidates if p.is_file()), None)
+
+
+def run_deterministic_gates(
+    repo_path: Path,
+    base_ref: str = "origin/main",
+    cockpit_root: Path = DEFAULT_COCKPIT_ROOT,
+) -> GateResult:
+    repo = repo_path.resolve()
+    diff_names = _git(repo, "diff", "--name-only", "--diff-filter=ACMR", f"{base_ref}...HEAD")
+    if diff_names.returncode != 0:
+        diff_names = _git(repo, "diff", "--name-only", "--diff-filter=ACMR", "HEAD~1..HEAD")
+    changed = [ln.strip() for ln in diff_names.stdout.splitlines() if ln.strip()]
+
+    checks: List[Dict[str, object]] = []
+    all_ok = True
+
+    # Secret path guard
+    secret_hits = [f for f in changed if SECRET_FILE_RE.search(f)]
+    if secret_hits:
+        all_ok = False
+        checks.append({"name": "Secret Hygiene", "passed": False, "detail": f"Forbidden secret files in diff: {secret_hits}"})
+    else:
+        checks.append({"name": "Secret Hygiene", "passed": True, "detail": "0 secret/keystore files in diff"})
+
+    sh_files = [repo / f for f in changed if f.endswith(".sh") and (repo / f).is_file()]
+    if sh_files:
+        sh_ok = True
+        sh_err = ""
+        for sf in sh_files:
+            r = subprocess.run(["/bin/bash", "-n", str(sf)], capture_output=True, text=True, timeout=30, check=False)
+            if r.returncode != 0:
+                sh_ok = False
+                sh_err = r.stderr.strip() or f"Syntax error in {sf.name}"
+                break
+        all_ok = all_ok and sh_ok
+        checks.append(
+            {"name": "Shell Syntax (`bash -n`)", "passed": sh_ok, "detail": sh_err or f"{len(sh_files)} file(s) OK"}
+        )
+
+    py_files = [repo / f for f in changed if f.endswith(".py") and (repo / f).is_file()]
+    if py_files:
+        py_ok = True
+        py_err = ""
+        for pf in py_files:
+            try:
+                src = pf.read_bytes().decode("utf-8")
+                if "\x00" in src:
+                    raise SyntaxError("Null byte in Python source")
+                ast.parse(src, filename=str(pf))
+            except Exception as exc:
+                py_ok = False
+                py_err = f"{pf.name}: {exc}"
+                break
+        all_ok = all_ok and py_ok
+        checks.append(
+            {"name": "Python AST Parse", "passed": py_ok, "detail": py_err or f"{len(py_files)} file(s) OK"}
+        )
+
+    xml_files = [repo / f for f in changed if f.endswith(".xml") and (repo / f).is_file()]
+    if xml_files:
+        xml_ok = True
+        xml_err = ""
+        for xf in xml_files:
+            r = subprocess.run(
+                ["xmllint", "--noout", str(xf)], capture_output=True, text=True, timeout=30, check=False
+            )
+            if r.returncode != 0:
+                xml_ok = False
+                xml_err = r.stderr.strip() or f"Malformed XML in {xf.name}"
+                break
+        all_ok = all_ok and xml_ok
+        checks.append(
+            {"name": "XML Well-Formedness (`xmllint`)", "passed": xml_ok, "detail": xml_err or f"{len(xml_files)} file(s) OK"}
+        )
+
+    jvm_files = [str(repo / f) for f in changed if f.endswith((".kt", ".java")) and (repo / f).is_file()]
+    if jvm_files:
+        bs_script = _find_boot_safety_script(repo, cockpit_root)
+        if bs_script is None:
+            all_ok = False
+            checks.append({"name": "Android Boot-Safety Static Gate", "passed": False, "detail": "check-boot-safety.py missing"})
+        else:
+            r = subprocess.run(
+                [sys.executable, "-B", str(bs_script), *jvm_files],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            bs_ok = r.returncode == 0
+            all_ok = all_ok and bs_ok
+            detail = (r.stdout.strip() or r.stderr.strip()).splitlines()[-1] if (r.stdout or r.stderr) else "ran"
+            checks.append({"name": "Android Boot-Safety Static Gate", "passed": bs_ok, "detail": detail})
+
+    return GateResult(passed=all_ok, checks=checks, changed_files=changed)
+
+
+def _build_diff_packet(repo: Path, base_ref: str, branch: str, head_sha: str, gate: GateResult) -> str:
+    log_res = _git(repo, "log", "--oneline", f"{base_ref}..HEAD")
+    stat_res = _git(repo, "diff", "--stat", f"{base_ref}...HEAD")
+    diff_res = _git(repo, "diff", f"{base_ref}...HEAD", timeout=45)
+    raw_diff = diff_res.stdout
+    max_chars = 140_000
+    if len(raw_diff) > max_chars:
+        raw_diff = raw_diff[:max_chars] + f"\n\n... [DIFF TRUNCATED AT {max_chars} CHARS] ...\n"
+
+    gate_lines = "\n".join(
+        f"- [{'PASS' if c['passed'] else 'FAIL'}] {c['name']}: {c['detail']}" for c in gate.checks
+    )
+    return (
+        f"# ExpressiveOS Cockpit Diff Review Packet\n\n"
+        f"- **Repository:** `{repo.name}` (`{repo}`)\n"
+        f"- **Branch:** `{branch}` (base `{base_ref}`, HEAD `{head_sha}`)\n"
+        f"- **Changed files ({len(gate.changed_files)}):** {', '.join(gate.changed_files) or 'none'}\n\n"
+        f"## Deterministic Pre-Gate Results\n{gate_lines}\n\n"
+        f"## Commits\n```\n{log_res.stdout.strip()}\n```\n\n"
+        f"## Diff Stat\n```\n{stat_res.stdout.strip()}\n```\n\n"
+        f"## Unified Diff\n```diff\n{raw_diff}\n```\n"
+    )
+
+
+def _parse_reviewer_output(raw_stdout: str) -> Dict[str, object]:
+    txt = raw_stdout.strip()
+    if not txt:
+        raise ValueError("Empty stdout from second-model reviewer")
+    outer = json.loads(txt)
+    if not isinstance(outer, dict):
+        raise ValueError("Reviewer stdout JSON is not an object")
+    if outer.get("is_error") is True:
+        raise ValueError(f"Reviewer CLI reported error: {outer.get('result') or outer}")
+
+    candidate: object = outer
+    if "verdict" not in outer:
+        if isinstance(outer.get("structured_output"), dict):
+            candidate = outer["structured_output"]
+        elif "result" in outer:
+            res_field = outer["result"]
+            if isinstance(res_field, dict):
+                candidate = res_field
+            elif isinstance(res_field, str):
+                cleaned = res_field.strip()
+                fence = re.search(r"```(?:json)?\s*(\{.*\})\s*```", cleaned, re.DOTALL)
+                if fence:
+                    cleaned = fence.group(1)
+                candidate = json.loads(cleaned)
+
+    if not isinstance(candidate, dict):
+        raise ValueError("Parsed reviewer verdict payload is not a JSON object")
+
+    verdict = str(candidate.get("verdict") or "").strip().upper()
+    if verdict not in ("GO", "NO-GO"):
+        raise ValueError(f"Invalid verdict value: {verdict!r}")
+    blockers = [str(x) for x in (candidate.get("blockers") or [])]
+    if blockers and verdict == "GO":
+        verdict = "NO-GO"
+    return {
+        "verdict": verdict,
+        "plain_summary": str(candidate.get("plain_summary") or "").strip() or "No summary provided.",
+        "blast_radius": str(candidate.get("blast_radius") or "").strip() or "Unspecified.",
+        "blockers": blockers,
+        "risks": [str(x) for x in (candidate.get("risks") or [])],
+    }
+
+
+def _render_markdown_scorecard(card: Scorecard) -> str:
+    badge = {
+        "GO": "VERDICT: GO — Safe for PR Merge (Irreversible flash/release steps still require Daryl's Go)",
+        "NO-GO": "VERDICT: NO-GO — Blocked until findings below are fixed",
+        "PENDING_SECOND_MODEL": "VERDICT: PENDING_SECOND_MODEL — Fast checks ran; second-model audit not yet executed",
+    }.get(card.verdict, f"VERDICT: {card.verdict}")
+
+    check_rows = "\n".join(
+        f"| {c['name']} | {'PASS' if c['passed'] else 'FAIL'} | {c['detail']} |" for c in card.checks
+    ) or "| (No file-type gates triggered) | PASS | — |"
+
+    blocker_lines = "\n".join(f"- **BLOCKER:** {b}" for b in card.blockers) or "- None"
+    risk_lines = "\n".join(f"- {r}" for r in card.risks) or "- None noted"
+
+    return (
+        f"# ExpressiveOS Plain-English Safety Scorecard\n\n"
+        f"**{badge}**\n\n"
+        f"- **Generated:** {card.timestamp_et}\n"
+        f"- **Repository & Branch:** `{card.repo}` (`{card.branch}` @ `{card.head_sha[:12]}`, base `{card.base_ref}`)\n"
+        f"- **Working Tree Clean:** `{'Yes' if not card.dirty else 'NO (uncommitted changes)'}`\n"
+        f"- **Cross-Check Pair:** `{card.caller_harness}` -> audited independently by `{card.reviewer_harness}`\n\n"
+        f"---\n\n"
+        f"## 1. What Changed (Plain English)\n"
+        f"{card.plain_summary}\n\n"
+        f"## 2. Blast Radius (What Could Be Affected)\n"
+        f"{card.blast_radius}\n\n"
+        f"## 3. Automated Safety Checks\n"
+        f"| Check | Status | Details |\n"
+        f"|:---|:---|:---|\n"
+        f"{check_rows}\n\n"
+        f"## 4. Blockers (Must Be Empty to Merge)\n"
+        f"{blocker_lines}\n\n"
+        f"## 5. Residual Risks / Things to Watch\n"
+        f"{risk_lines}\n"
+    )
+
+
+def _write_scorecard_files(repo: Path, cockpit_root: Path, card: Scorecard) -> None:
+    md_text = _render_markdown_scorecard(card)
+    json_text = json.dumps(asdict(card), indent=2) + "\n"
+
+    for base in {repo.resolve(), cockpit_root.resolve()}:
+        if not base.exists():
+            continue
+        rep_dir = base / ".reference" / "reports"
+        rep_dir.mkdir(parents=True, exist_ok=True)
+        (rep_dir / "latest-scorecard.json").write_text(json_text, encoding="utf-8")
+        (rep_dir / "latest-scorecard.md").write_text(md_text, encoding="utf-8")
+
+
+def _is_dirty_ignoring_scratch(repo: Path) -> bool:
+    st_res = _git(repo, "status", "--porcelain")
+    for ln in st_res.stdout.splitlines():
+        if not ln.strip():
+            continue
+        path_part = ln[3:].strip().strip('"')
+        if " -> " in path_part:
+            path_part = path_part.split(" -> ", 1)[1].strip().strip('"')
+        norm = path_part.replace("\\", "/").removeprefix("./")
+        if norm in (".reference", ".superpowers") or norm.startswith((".reference/", ".superpowers/")):
+            continue
+        return True
+    return False
+
+
+def run_review(
+    repo_path: Path,
+    base_ref: str = "origin/main",
+    caller_harness: str = "antigravity",
+    reviewer_cmd: Optional[List[str]] = None,
+    timeout_sec: int = 180,
+    packet_only: bool = False,
+    cockpit_root: Path = DEFAULT_COCKPIT_ROOT,
+) -> Scorecard:
+    repo = repo_path.resolve()
+    br_res = _git(repo, "symbolic-ref", "--short", "HEAD")
+    branch = br_res.stdout.strip() if br_res.returncode == 0 and br_res.stdout.strip() else "DETACHED"
+    sha_res = _git(repo, "rev-parse", "HEAD")
+    head_sha = sha_res.stdout.strip() if sha_res.returncode == 0 else ""
+    dirty = _is_dirty_ignoring_scratch(repo)
+
+    reviewer_harness = "claude" if caller_harness.lower() != "claude" else "antigravity"
+    gate = run_deterministic_gates(repo, base_ref=base_ref, cockpit_root=cockpit_root)
+
+    rep_dir = repo / ".reference" / "reports"
+    rep_dir.mkdir(parents=True, exist_ok=True)
+    packet = _build_diff_packet(repo, base_ref=base_ref, branch=branch, head_sha=head_sha, gate=gate)
+    packet_path = rep_dir / "cockpit-diff-packet.md"
+    packet_path.write_text(packet, encoding="utf-8")
+
+    if dirty:
+        card = Scorecard(
+            repo=repo.name,
+            branch=branch,
+            base_ref=base_ref,
+            head_sha=head_sha,
+            dirty=True,
+            deterministic_gates_passed=gate.passed,
+            caller_harness=caller_harness,
+            reviewer_harness=reviewer_harness,
+            verdict="NO-GO",
+            plain_summary="Working tree has uncommitted modifications; commit or stash changes before stamping a merge scorecard.",
+            blast_radius="Local working copy.",
+            blockers=["Uncommitted working-tree changes present (`git status --porcelain` non-empty)."],
+            risks=[],
+            checks=gate.checks,
+            timestamp_et=_now_et(),
+        )
+        _write_scorecard_files(repo, cockpit_root, card)
+        return card
+
+    if not gate.passed:
+        failed_names = [f"{c['name']}: {c['detail']}" for c in gate.checks if not c["passed"]]
+        card = Scorecard(
+            repo=repo.name,
+            branch=branch,
+            base_ref=base_ref,
+            head_sha=head_sha,
+            dirty=False,
+            deterministic_gates_passed=False,
+            caller_harness=caller_harness,
+            reviewer_harness=reviewer_harness,
+            verdict="NO-GO",
+            plain_summary="Automated static safety or syntax checks failed before invoking the second AI model.",
+            blast_radius=", ".join(gate.changed_files) or repo.name,
+            blockers=failed_names,
+            risks=[],
+            checks=gate.checks,
+            timestamp_et=_now_et(),
+        )
+        _write_scorecard_files(repo, cockpit_root, card)
+        return card
+
+    if packet_only:
+        card = Scorecard(
+            repo=repo.name,
+            branch=branch,
+            base_ref=base_ref,
+            head_sha=head_sha,
+            dirty=False,
+            deterministic_gates_passed=True,
+            caller_harness=caller_harness,
+            reviewer_harness=reviewer_harness,
+            verdict="PENDING_SECOND_MODEL",
+            plain_summary="Fast deterministic checks passed and diff review packet is ready for second-model audit.",
+            blast_radius=", ".join(gate.changed_files) or repo.name,
+            blockers=[],
+            risks=[],
+            checks=gate.checks,
+            timestamp_et=_now_et(),
+        )
+        _write_scorecard_files(repo, cockpit_root, card)
+        return card
+
+    cmd = reviewer_cmd or [
+        str(DEFAULT_CLAUDE_BIN),
+        "-p",
+        "--no-session-persistence",
+        "--disable-slash-commands",
+        "--tools",
+        "",
+        "--output-format",
+        "json",
+        "--json-schema",
+        json.dumps(REVIEW_JSON_SCHEMA),
+        "--system-prompt",
+        ADVERSARIAL_SYSTEM_PROMPT,
+        "Audit the ExpressiveOS git diff packet supplied on stdin and return the JSON verdict.",
+    ]
+
+    try:
+        proc = subprocess.run(
+            cmd,
+            input=packet,
+            capture_output=True,
+            text=True,
+            timeout=timeout_sec,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        card = Scorecard(
+            repo=repo.name,
+            branch=branch,
+            base_ref=base_ref,
+            head_sha=head_sha,
+            dirty=False,
+            deterministic_gates_passed=True,
+            caller_harness=caller_harness,
+            reviewer_harness=reviewer_harness,
+            verdict="NO-GO",
+            plain_summary="Second-model adversarial review did not finish within the timeout budget.",
+            blast_radius=", ".join(gate.changed_files) or repo.name,
+            blockers=[f"Second-model review timed out after {timeout_sec}s."],
+            risks=[],
+            checks=gate.checks,
+            timestamp_et=_now_et(),
+        )
+        _write_scorecard_files(repo, cockpit_root, card)
+        return card
+    except OSError as exc:
+        card = Scorecard(
+            repo=repo.name,
+            branch=branch,
+            base_ref=base_ref,
+            head_sha=head_sha,
+            dirty=False,
+            deterministic_gates_passed=True,
+            caller_harness=caller_harness,
+            reviewer_harness=reviewer_harness,
+            verdict="NO-GO",
+            plain_summary="Second-model reviewer binary could not be executed.",
+            blast_radius=", ".join(gate.changed_files) or repo.name,
+            blockers=[f"Failed to invoke reviewer command: {exc}"],
+            risks=[],
+            checks=gate.checks,
+            timestamp_et=_now_et(),
+        )
+        _write_scorecard_files(repo, cockpit_root, card)
+        return card
+
+    if proc.returncode != 0:
+        err_tail = (proc.stderr.strip() or proc.stdout.strip() or f"exit {proc.returncode}")[-400:]
+        card = Scorecard(
+            repo=repo.name,
+            branch=branch,
+            base_ref=base_ref,
+            head_sha=head_sha,
+            dirty=False,
+            deterministic_gates_passed=True,
+            caller_harness=caller_harness,
+            reviewer_harness=reviewer_harness,
+            verdict="NO-GO",
+            plain_summary="Second-model reviewer exited with an error.",
+            blast_radius=", ".join(gate.changed_files) or repo.name,
+            blockers=[f"Second-model reviewer error: {err_tail}"],
+            risks=[],
+            checks=gate.checks,
+            timestamp_et=_now_et(),
+        )
+        _write_scorecard_files(repo, cockpit_root, card)
+        return card
+
+    try:
+        parsed = _parse_reviewer_output(proc.stdout)
+    except Exception as exc:
+        card = Scorecard(
+            repo=repo.name,
+            branch=branch,
+            base_ref=base_ref,
+            head_sha=head_sha,
+            dirty=False,
+            deterministic_gates_passed=True,
+            caller_harness=caller_harness,
+            reviewer_harness=reviewer_harness,
+            verdict="NO-GO",
+            plain_summary="Second-model reviewer returned malformed or unparseable output (failed closed).",
+            blast_radius=", ".join(gate.changed_files) or repo.name,
+            blockers=[f"Unparseable second-model output: {exc}"],
+            risks=[],
+            checks=gate.checks,
+            timestamp_et=_now_et(),
+        )
+        _write_scorecard_files(repo, cockpit_root, card)
+        return card
+
+    card = Scorecard(
+        repo=repo.name,
+        branch=branch,
+        base_ref=base_ref,
+        head_sha=head_sha,
+        dirty=False,
+        deterministic_gates_passed=True,
+        caller_harness=caller_harness,
+        reviewer_harness=reviewer_harness,
+        verdict=str(parsed["verdict"]),
+        plain_summary=str(parsed["plain_summary"]),
+        blast_radius=str(parsed["blast_radius"]),
+        blockers=list(parsed["blockers"]),
+        risks=list(parsed["risks"]),
+        checks=gate.checks,
+        timestamp_et=_now_et(),
+    )
+    _write_scorecard_files(repo, cockpit_root, card)
+    return card
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description="ExpressiveOS Two-Model Adversarial Review & Scorecard Runner")
+    parser.add_argument("--repo", default=os.getcwd(), help="Target git repository path (default: CWD)")
+    parser.add_argument("--base", default="", help="Base git ref (default: auto-detect origin/main or origin/expressiveos-2.0)")
+    parser.add_argument("--caller-harness", default=os.environ.get("EOS_CALLER_HARNESS", "antigravity"))
+    parser.add_argument("--cockpit-root", default=str(DEFAULT_COCKPIT_ROOT))
+    parser.add_argument("--timeout", type=int, default=180)
+    parser.add_argument("--packet-only", action="store_true")
+    ns = parser.parse_args(argv)
+
+    repo = Path(ns.repo).resolve()
+    base_ref = ns.base
+    if not base_ref:
+        for cand in ("origin/main", "origin/expressiveos-2.0", "origin/codex/pixel-parity", "main"):
+            if _git(repo, "rev-parse", "--verify", cand).returncode == 0:
+                base_ref = cand
+                break
+        else:
+            base_ref = "HEAD~1"
+
+    card = run_review(
+        repo_path=repo,
+        base_ref=base_ref,
+        caller_harness=ns.caller_harness,
+        timeout_sec=ns.timeout,
+        packet_only=ns.packet_only,
+        cockpit_root=Path(ns.cockpit_root).resolve(),
+    )
+    md_path = repo / ".reference" / "reports" / "latest-scorecard.md"
+    print(f"SCORECARD_VERDICT={card.verdict} sha={card.head_sha[:12]} file={md_path}")
+    for b in card.blockers:
+        print(f"BLOCKER: {b}")
+    if card.verdict == "NO-GO":
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

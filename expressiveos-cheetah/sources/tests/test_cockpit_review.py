@@ -1,0 +1,188 @@
+#!/usr/bin/env python3
+"""Offline unit tests for expressiveos-cheetah/tools/cockpit_review.py."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+TESTS_DIR = Path(__file__).resolve().parent
+TOOLS_DIR = TESTS_DIR.parent.parent / "tools"
+REPO_ROOT = TESTS_DIR.parent.parent.parent
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
+
+import cockpit_review as cr  # noqa: E402
+
+
+def _load_hook_mod():
+    hook_path = REPO_ROOT / ".agents" / "scripts" / "hook-pre-tool.py"
+    spec = importlib.util.spec_from_file_location("hook_pre_tool_for_scorecard_test", hook_path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["hook_pre_tool_for_scorecard_test"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _git(repo: Path, *args: str) -> str:
+    res = subprocess.run(
+        ["git", "-C", str(repo), *args],
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=True,
+    )
+    return res.stdout.strip()
+
+
+def _make_feature_repo(base: Path) -> Path:
+    repo = base / "sample-repo"
+    repo.mkdir(parents=True)
+    _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.email", "test@expressiveos.dev")
+    _git(repo, "config", "user.name", "Test Runner")
+    (repo / "README.md").write_text("# Sample\n", encoding="utf-8")
+    _git(repo, "add", "README.md")
+    _git(repo, "commit", "-m", "base commit")
+    _git(repo, "checkout", "-b", "fix/crash-guard")
+    return repo
+
+
+class TestCockpitReview(unittest.TestCase):
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory(prefix="test-cockpit-review-")
+        self.td = Path(self._td.name).resolve()
+        self.cockpit_root = self.td / "eos-cockpit"
+        self.cockpit_root.mkdir(parents=True)
+
+    def tearDown(self):
+        self._td.cleanup()
+
+    def test_dirty_worktree_cannot_stamp_mergeable_sha_go(self):
+        repo = _make_feature_repo(self.td)
+        (repo / "README.md").write_text("# Uncommitted edit\n", encoding="utf-8")
+
+        card = cr.run_review(
+            repo_path=repo,
+            base_ref="main",
+            caller_harness="antigravity",
+            cockpit_root=self.cockpit_root,
+        )
+        self.assertTrue(card.dirty)
+        self.assertEqual(card.verdict, "NO-GO")
+        self.assertTrue(any("Uncommitted working-tree changes present" in b for b in card.blockers))
+
+    def test_deterministic_gate_failure_short_circuits_before_second_model(self):
+        repo = _make_feature_repo(self.td)
+        marker = self.td / "reviewer_was_called"
+        (repo / "broken.xml").write_text("<manifest><unclosed></manifest>\n", encoding="utf-8")
+        _git(repo, "add", "broken.xml")
+        _git(repo, "commit", "-m", "add broken xml")
+
+        reviewer_cmd = [
+            sys.executable,
+            "-c",
+            f"from pathlib import Path; Path({str(marker)!r}).write_text('called'); print('{{}}')",
+        ]
+        card = cr.run_review(
+            repo_path=repo,
+            base_ref="main",
+            caller_harness="antigravity",
+            reviewer_cmd=reviewer_cmd,
+            cockpit_root=self.cockpit_root,
+        )
+        self.assertFalse(card.deterministic_gates_passed)
+        self.assertEqual(card.verdict, "NO-GO")
+        self.assertFalse(marker.exists())
+
+    def test_reviewer_timeout_and_malformed_output_fail_closed(self):
+        repo = _make_feature_repo(self.td)
+        (repo / "ok.py").write_text("def add(a: int, b: int) -> int:\n    return a + b\n", encoding="utf-8")
+        _git(repo, "add", "ok.py")
+        _git(repo, "commit", "-m", "valid python helper")
+
+        # (a) Timeout -> NO-GO
+        sleep_cmd = [sys.executable, "-c", "import time; time.sleep(5)"]
+        card_timeout = cr.run_review(
+            repo_path=repo,
+            base_ref="main",
+            caller_harness="antigravity",
+            reviewer_cmd=sleep_cmd,
+            timeout_sec=1,
+            cockpit_root=self.cockpit_root,
+        )
+        self.assertEqual(card_timeout.verdict, "NO-GO")
+        self.assertTrue(any("Second-model review timed out" in b for b in card_timeout.blockers))
+
+        # (b) Malformed non-JSON output -> NO-GO
+        prose_cmd = [sys.executable, "-c", "print('Looks fine to me, ship it!')"]
+        card_malformed = cr.run_review(
+            repo_path=repo,
+            base_ref="main",
+            caller_harness="antigravity",
+            reviewer_cmd=prose_cmd,
+            timeout_sec=10,
+            cockpit_root=self.cockpit_root,
+        )
+        self.assertEqual(card_malformed.verdict, "NO-GO")
+
+        # (c) --packet-only -> PENDING_SECOND_MODEL
+        card_packet = cr.run_review(
+            repo_path=repo,
+            base_ref="main",
+            caller_harness="antigravity",
+            packet_only=True,
+            cockpit_root=self.cockpit_root,
+        )
+        self.assertEqual(card_packet.verdict, "PENDING_SECOND_MODEL")
+
+    def test_valid_second_model_go_writes_plain_english_scorecard_and_passes_hook_merge_check(self):
+        repo = _make_feature_repo(self.td)
+        (repo / "fix.sh").write_text("#!/usr/bin/env bash\nset -euo pipefail\necho ok\n", encoding="utf-8")
+        _git(repo, "add", "fix.sh")
+        _git(repo, "commit", "-m", "add safe shell script")
+
+        # Simulate Claude Code `--output-format json` envelope wrapping structured JSON verdict
+        inner_verdict = {
+            "verdict": "GO",
+            "plain_summary": "Adds a syntax-checked helper script with strict error handling.",
+            "blast_radius": "Host build-kit CLI only; zero Android runtime partitions touched.",
+            "blockers": [],
+            "risks": ["Low: verify executable bit in callers."],
+        }
+        claude_envelope = {"type": "result", "subtype": "success", "is_error": False, "result": json.dumps(inner_verdict)}
+        mock_claude_cmd = [sys.executable, "-c", f"import json; print(json.dumps({claude_envelope!r}))"]
+
+        card = cr.run_review(
+            repo_path=repo,
+            base_ref="main",
+            caller_harness="antigravity",
+            reviewer_cmd=mock_claude_cmd,
+            timeout_sec=15,
+            cockpit_root=self.cockpit_root,
+        )
+        self.assertEqual(card.verdict, "GO")
+        self.assertFalse(card.dirty)
+        self.assertEqual(card.reviewer_harness, "claude")
+
+        md_path = repo / ".reference" / "reports" / "latest-scorecard.md"
+        self.assertTrue(md_path.is_file())
+        md_text = md_path.read_text(encoding="utf-8")
+        self.assertIn("Plain-English Safety Scorecard", md_text)
+        self.assertIn("Adds a syntax-checked helper script", md_text)
+        self.assertIn("VERDICT: GO", md_text)
+
+        hook_mod = _load_hook_mod()
+        ok, msg = hook_mod.verify_merge_scorecard(
+            repo, cockpit_root=self.cockpit_root, active_harness="antigravity"
+        )
+        self.assertTrue(ok, msg)
+
+
+if __name__ == "__main__":
+    unittest.main()
