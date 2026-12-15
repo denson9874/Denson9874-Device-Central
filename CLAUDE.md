@@ -6,14 +6,13 @@ GEMINI.md's honesty rules apply to Claude too.
 
 ## Daryl's standing rules
 
-- Daryl (he/him) merges every PR himself. Open drafts, assign him, never merge his repos.
+- Open Draft PRs (`--draft`) on topic branches (never commit directly on `main` or `expressiveos-2.0`). Before merging a component PR (`gh pr merge`), run `expressiveos-cheetah/tools/cockpit-review.sh` to produce a commit-SHA-matched opposite-model `VERDICT: GO` Plain-English Scorecard (`.reference/reports/latest-scorecard.json` + `.md`). `expressiveos_ota` live feed merges always require Daryl's explicit go.
 - Every time and ETA in US Eastern. Post a short progress line during any wait over an hour.
 - Do the smallest thing that meets the ask with the tools that exist. Ask before new
   automation, big rewrites or multi-agent runs: they spend his quota.
 - His go, in his own words, is needed for each of: flash, release (pack --upload), OTA
   upload, feed merge, server deletes, and any post on XDA or Telegram. A relayed OK is not his go.
-- No root and no KernelSU in the ROM. Don't offer re-roots. Never source keyboxes, tune
-  spoofing for DEVICE/STRONG, or claim Wallet, Play Integrity or attestation in notes.
+- **No Play Integrity / RKP Exploit Support (Daryl, Matt, and Loïc Aligned):** No root and no KernelSU in the ROM. Don't offer re-roots. Methods of passing Play Integrity, Tricky Store Keystore hooks, PIF spoofing, or RKP exploits are **not supported** in ExpressiveOS. Never source keyboxes, tune spoofing, or claim Wallet, Play Integrity, or attestation in notes. Engineering focus is 100% on stability, clean code, and 0 crashes on delivery.
 - Never suggest turning off his work VPN. Never type the phone's PIN: ask him to unlock.
 
 ## Repository & GitHub organization map (ExpressiveOS 2.0)

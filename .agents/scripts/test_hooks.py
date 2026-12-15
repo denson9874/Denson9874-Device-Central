@@ -207,7 +207,6 @@ class TestHookPreTool(unittest.TestCase):
             "npx cf deploy",
             "npm install",
             "npm run deploy",
-            "gh pr merge 169",
             "gh pr create --title foo --body bar",
             "gh pr create --title -d --body bar",
             "gh pr create --draft -R foo/bar --title x --body y",
@@ -317,6 +316,245 @@ class TestHookPreTool(unittest.TestCase):
         )
         self.assertEqual(rc2, 0)
         self.assertEqual(json.loads(out2)["decision"], "force_ask")
+
+    def test_15_claude_code_protocol_translation_bash_and_edit(self):
+        deny_payload = {
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Bash",
+            "tool_input": {"command": "pytest foo_test.py"},
+            "cwd": str(self.wt),
+        }
+        rc, out, _ = _run_hook(PRE_SCRIPT, deny_payload)
+        self.assertEqual(rc, 0)
+        parsed = json.loads(out)
+        self.assertEqual(parsed["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertIn("Rule 5", parsed["systemMessage"])
+
+        ask_payload = {
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Bash",
+            "tool_input": {"command": "fastboot flash boot boot.img"},
+            "cwd": str(self.wt),
+        }
+        rc, out, _ = _run_hook(PRE_SCRIPT, ask_payload)
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(out)["hookSpecificOutput"]["permissionDecision"], "ask")
+
+        allow_payload = {
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Bash",
+            "tool_input": {"command": "git status"},
+            "cwd": str(self.wt),
+        }
+        rc, out, _ = _run_hook(PRE_SCRIPT, allow_payload)
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(out), {})
+
+        secret_edit = {
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Write",
+            "tool_input": {"file_path": str(self.wt / "keybox.xml")},
+            "cwd": str(self.wt),
+        }
+        rc, out, _ = _run_hook(PRE_SCRIPT, secret_edit)
+        self.assertEqual(json.loads(out)["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_16_global_scope_ignores_non_expressiveos_paths(self):
+        outside = self.td / "Sermon App"
+        outside.mkdir()
+        payload = {
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Bash",
+            "tool_input": {"command": "pytest app_test.py"},
+            "cwd": str(outside),
+        }
+        p = subprocess.run(
+            [sys.executable, "-B", str(PRE_SCRIPT), "--global-scope", "--developer-root", str(self.td)],
+            input=json.dumps(payload),
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(p.returncode, 0)
+        self.assertEqual(json.loads(p.stdout), {})
+
+        # Inside eos-cockpit under developer-root -> enforced!
+        inside = self.td / "eos-cockpit" / "forks" / "frameworks_base"
+        inside.mkdir(parents=True)
+        in_payload = {
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Bash",
+            "tool_input": {"command": "pytest app_test.py"},
+            "cwd": str(inside),
+        }
+        p2 = subprocess.run(
+            [sys.executable, "-B", str(PRE_SCRIPT), "--global-scope", "--developer-root", str(self.td)],
+            input=json.dumps(in_payload),
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(p2.returncode, 0)
+        self.assertEqual(json.loads(p2.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_17_direct_commit_on_main_or_expressiveos_2_0_blocked(self):
+        dec, reason = self.eval_cmd("git commit -m 'bad direct commit'", cwd=self.main_repo)
+        self.assertEqual(dec, "deny")
+        self.assertIn("protected branch", reason.lower())
+
+        eos2_repo = self.td / "eos2_repo"
+        (eos2_repo / ".git").mkdir(parents=True)
+        (eos2_repo / ".git" / "HEAD").write_text("ref: refs/heads/expressiveos-2.0\n", encoding="utf-8")
+        dec2, reason2 = self.eval_cmd("git commit -m 'bad direct commit'", cwd=eos2_repo)
+        self.assertEqual(dec2, "deny")
+        self.assertIn("protected branch", reason2.lower())
+
+    def test_18_scorecard_tamper_and_stale_sha_merge_blocked(self):
+        # Direct agent file write or shell redirect to latest-scorecard.json must be denied
+        res_file = self.mod.evaluate_file_tool({"Path": str(self.wt / ".reference/reports/latest-scorecard.json")})
+        self.assertIsNotNone(res_file)
+        self.assertEqual(res_file[0], "deny")
+        dec_sh, _ = self.eval_cmd("echo '{}' > .reference/reports/latest-scorecard.json", cwd=self.wt)
+        self.assertEqual(dec_sh, "deny")
+
+        # gh pr merge without matching scorecard SHA -> deny
+        (self.wt.parent.parent / ".git" / "worktrees" / "wt" / "HEAD").write_text(
+            "abcd" * 10 + "\n", encoding="utf-8"
+        )
+        dec_no_card, _ = self.eval_cmd("gh pr merge 42 --squash", cwd=self.wt)
+        self.assertEqual(dec_no_card, "deny")
+
+        # Write stale SHA scorecard -> still deny
+        rep_dir = self.wt / ".reference" / "reports"
+        rep_dir.mkdir(parents=True)
+        (rep_dir / "latest-scorecard.json").write_text(
+            json.dumps({
+                "verdict": "GO",
+                "head_sha": "1111" * 10,
+                "dirty": False,
+                "reviewer_harness": "claude",
+            }),
+            encoding="utf-8",
+        )
+        dec_stale, _ = self.eval_cmd("gh pr merge 42 --squash", cwd=self.wt)
+        self.assertEqual(dec_stale, "deny")
+
+        # Same-harness self-review -> deny
+        (rep_dir / "latest-scorecard.json").write_text(
+            json.dumps({
+                "verdict": "GO",
+                "head_sha": "abcd" * 10,
+                "dirty": False,
+                "reviewer_harness": "antigravity",
+            }),
+            encoding="utf-8",
+        )
+        dec_self, _ = self.eval_cmd("gh pr merge 42 --squash", cwd=self.wt)
+        self.assertEqual(dec_self, "deny")
+
+        # Matching SHA + opposite harness GO + --match-head-commit <sha> -> allow on component repo, still force_ask on expressiveos_ota
+        (rep_dir / "latest-scorecard.json").write_text(
+            json.dumps({
+                "verdict": "GO",
+                "head_sha": "abcd" * 10,
+                "dirty": False,
+                "reviewer_harness": "claude",
+            }),
+            encoding="utf-8",
+        )
+        # Missing --match-head-commit -> deny (prevents merging a different PR # or unreviewed remote commit)
+        dec_no_match_flag, _ = self.eval_cmd("gh pr merge 42 --squash", cwd=self.wt)
+        self.assertEqual(dec_no_match_flag, "deny")
+        # Mismatched --match-head-commit -> deny
+        dec_wrong_match, _ = self.eval_cmd(f"gh pr merge 9999 --squash --match-head-commit {'2222' * 10}", cwd=self.wt)
+        self.assertEqual(dec_wrong_match, "deny")
+        # --admin bypass -> deny
+        dec_admin, _ = self.eval_cmd(f"gh pr merge 42 --squash --admin --match-head-commit {'abcd' * 10}", cwd=self.wt)
+        self.assertEqual(dec_admin, "deny")
+        # Exact --match-head-commit matching HEAD and GO scorecard -> allow
+        dec_ok, _ = self.eval_cmd(f"gh pr merge 42 --squash --match-head-commit {'abcd' * 10}", cwd=self.wt)
+        self.assertEqual(dec_ok, "allow")
+        dec_ota, _ = self.eval_cmd("gh pr merge 21 -R denson9874/expressiveos_ota --squash", cwd=self.wt)
+        self.assertEqual(dec_ota, "force_ask")
+
+    def test_19_non_echo_redir_python_write_and_cross_repo_merge_blocked(self):
+        # Arbitrary command redirects or script writes targeting *scorecard*.json must be denied
+        for cmd in (
+            "jq -n '{}' > .reference/reports/latest-scorecard.json",
+            "head -n 5 /tmp/x > .reference/reports/my-scorecard.json",
+            "python3 -c 'open(\".reference/reports/latest-scorecard.json\", \"w\").write(\"{}\")'",
+            "ln -sf /tmp/fake.json .reference/reports/latest-scorecard.json",
+            "curl -s https://example.com -o .reference/reports/latest-scorecard.json",
+        ):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.eval_cmd(cmd, cwd=self.wt)[0], "deny")
+
+        self.assertEqual(self.mod.evaluate_file_tool({"Path": "/tmp/custom-scorecard.json"})[0], "deny")
+
+        # Cross-repo `gh pr merge -R Other/Repo` must not reuse current repo's scorecard
+        (self.wt.parent.parent / ".git" / "worktrees" / "wt" / "HEAD").write_text(
+            "abcd" * 10 + "\n", encoding="utf-8"
+        )
+        rep_dir = self.wt / ".reference" / "reports"
+        rep_dir.mkdir(parents=True, exist_ok=True)
+        (rep_dir / "latest-scorecard.json").write_text(
+            json.dumps({
+                "verdict": "GO",
+                "head_sha": "abcd" * 10,
+                "dirty": False,
+                "reviewer_harness": "claude",
+            }),
+            encoding="utf-8",
+        )
+        dec_cross, _ = self.eval_cmd("gh pr merge 99 -R ExpressiveOS/frameworks_base --squash", cwd=self.wt)
+        self.assertEqual(dec_cross, "deny")
+        dec_url, _ = self.eval_cmd("gh pr merge https://github.com/ExpressiveOS/frameworks_base/pull/99 --squash", cwd=self.wt)
+        self.assertEqual(dec_url, "deny")
+
+    def test_20_global_scope_allows_rm_rf_dist_and_pytest_outside_eos_but_blocks_home_rm_and_dd(self):
+        outside = self.td / "Sermon App"
+        outside.mkdir()
+        ok_payload = {
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Bash",
+            "tool_input": {"command": "rm -rf dist && pytest app_test.py"},
+            "cwd": str(outside),
+        }
+        p_ok = subprocess.run(
+            [sys.executable, "-B", str(PRE_SCRIPT), "--global-scope", "--developer-root", str(self.td)],
+            input=json.dumps(ok_payload),
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(p_ok.returncode, 0)
+        self.assertEqual(json.loads(p_ok.stdout), {})
+
+        for bad_cmd in ("rm -rf ~", "dd if=/dev/zero of=/dev/disk2"):
+            bad_payload = {
+                "hook_event_name": "PreToolUse",
+                "tool_name": "Bash",
+                "tool_input": {"command": bad_cmd},
+                "cwd": str(outside),
+            }
+            p_bad = subprocess.run(
+                [sys.executable, "-B", str(PRE_SCRIPT), "--global-scope", "--developer-root", str(self.td)],
+                input=json.dumps(bad_payload),
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertEqual(p_bad.returncode, 0)
+            self.assertEqual(json.loads(p_bad.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_21_disk_reclaim_requires_force_ask_confirmation(self):
+        for cmd in (
+            "eos-cockpit.sh disk-reclaim --confirm-group 1",
+            "bash expressiveos-cheetah/tools/eos-cockpit.sh disk-reclaim --confirm-group 2",
+            "python3 -B expressiveos-cheetah/tools/eos_cockpit_lib.py disk-reclaim --confirm-group 3",
+        ):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.eval_cmd(cmd, cwd=self.wt)[0], "force_ask")
 
 
 class TestPostEditAndGateRelay(unittest.TestCase):

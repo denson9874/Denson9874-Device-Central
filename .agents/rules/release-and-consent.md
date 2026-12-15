@@ -1,10 +1,12 @@
 ---
 trigger: model_decision
-description: Apply when planning or executing ROM builds on voltage-build, OTA/R2/SourceForge releases, flashing phones, server cleanup, Pixel Drops, or drafting XDA/Telegram posts.
+description: Apply when planning or executing ROM builds on voltage-build, OTA/R2/SourceForge releases, org/manifest coordination with co-maintainers, flashing phones, server cleanup, Pixel Drops, or drafting XDA/Telegram posts.
 ---
 
 # Release Pipeline, Server Scheduling & Consent Rules
-- **Explicit go required for each irreversible action:** phone flash, `expressiveos-pack release` / `testers`, `eos-ota.sh --upload`, `expressiveos_ota` feed merge, `cf deploy`, `server-cleanup`, `eos-keys-move.sh move`, and every XDA or Telegram post.
+- **Explicit go required for each irreversible action:** phone flash, `expressiveos-pack release` / `testers`, `eos-ota.sh --upload`, `expressiveos_ota` feed merge, `cf deploy`, `server-cleanup`, `eos-keys-move.sh move`, local `disk-reclaim`, and every XDA or Telegram post.
+- **Symmetric peer-maintainer governance (`ExpressiveOS` org):** Treat core team members (Daryl, Matt, Loïc) as equal partners, never a top-down gatekeeper hierarchy. Every org maintainer follows the exact same PR + lint standard on component repos and `ExpressiveOS/manifest` (no direct pushes to `expressiveos-2.0`; open a PR, pass `xmllint` + `update-aosp.py lint`, and merge — only coordinating mutually before merging high-blast-radius shared changes or during an active release freeze). Never instruct a co-maintainer to follow a stricter submission-only gate than Daryl follows himself.
+- **No Play Integrity / RKP Exploit Support:** Methods of passing Play Integrity, Tricky Store Keystore hooks, PIF spoofing, or RKP exploits are not supported in ExpressiveOS; engineering focus is 100% on stability, clean code, and 0 crashes on delivery.
 - **Release-sprint AVD & clean-boot gate (mandatory for EVERY release sprint — monthly ASB, Pixel Drops, feature sprints, AOSP rebases, and release candidates — before multi-device builds or flashing physical phones):**
   1. Never merge an unbooted release-sprint platform/SystemUI/SystemServer change batch or AOSP rebase to `expressiveos-2.0` before off-device AVD boot verification passes.
   2. Run `eos-image-audit.py all` (`mtime-check`, `blob-parity` incl. GMS `packages/` APKs, namespace-aware `elf-closure`, `privapp-check`, 0644-staged `init-rc-check`) inside `eos-verify.sh` on real assembled `out/` with `IMAGE_AUDIT=OK`.
