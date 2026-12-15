@@ -6,7 +6,8 @@ GEMINI.md's honesty rules apply to Claude too.
 
 ## Daryl's standing rules
 
-- Open Draft PRs (`--draft`) on topic branches (never commit directly on `main` or `expressiveos-2.0`). Before merging a component PR (`gh pr merge`), run `expressiveos-cheetah/tools/cockpit-review.sh` to produce a commit-SHA-matched opposite-model `VERDICT: GO` Plain-English Scorecard (`.reference/reports/latest-scorecard.json` + `.md`). `expressiveos_ota` live feed merges always require Daryl's explicit go.
+- Open Draft PRs (`--draft`) on topic branches (never commit directly on `main` or `expressiveos-2.0`). Before merging a component PR (`gh pr merge --match-head-commit <SHA>`), run `expressiveos-cheetah/tools/cockpit-review.sh` to produce a commit-SHA-matched opposite-model `VERDICT: GO` Plain-English Scorecard (`.reference/reports/latest-scorecard.json` + `.md`). `expressiveos_ota` live feed merges always require Daryl's explicit go.
+- Daryl accesses Claude (`claude-opus-5-5-high`, `claude-sonnet-5-5-high`) and Gemini (`gemini-4-carbon-high`, `gemini-4-neon-xhigh`) through `/Users/densond/.local/bin/agy --model <id>` and `/Applications/Antigravity IDE.app` under Google AI Ultra — never assume a separate paid `/opt/homebrew/bin/claude` login. When invoking `agy` non-interactively, pass `-p="<prompt>"` with `=`.
 - Every time and ETA in US Eastern. Post a short progress line during any wait over an hour.
 - Do the smallest thing that meets the ask with the tools that exist. Ask before new
   automation, big rewrites or multi-agent runs: they spend his quota.
