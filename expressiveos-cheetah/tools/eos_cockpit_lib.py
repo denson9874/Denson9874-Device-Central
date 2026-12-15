@@ -119,6 +119,12 @@ def inspect_repo(path: Path) -> RepoStatus:
 
     st_res = _run_git(resolved, "status", "--porcelain")
     dirty_lines = [ln for ln in st_res.stdout.splitlines() if ln.strip()] if st_res.returncode == 0 else ["?"]
+    if (resolved / ".gitmodules").is_file():
+        sub_st = _run_git(resolved, "submodule", "foreach", "--quiet", "--recursive", "git status --porcelain")
+        if sub_st.returncode != 0:
+            dirty_lines.append("?submodule")
+        else:
+            dirty_lines.extend(ln for ln in sub_st.stdout.splitlines() if ln.strip())
     dirty_count = len(dirty_lines)
 
     rem_res = _run_git(resolved, "remote")
@@ -318,6 +324,14 @@ def reclaim_group(
                 timeout=60,
                 check=False,
             )
+            if res.returncode != 0 and "working trees containing submodules cannot be moved or removed" in res.stderr:
+                res = subprocess.run(
+                    ["git", f"--git-dir={common_dir}", "worktree", "remove", "--force", str(target)],
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                    check=False,
+                )
             if res.returncode != 0:
                 raise RuntimeError(f"git worktree remove failed for {target}: {res.stderr.strip()}")
         elif target.is_dir() and not target.is_symlink():

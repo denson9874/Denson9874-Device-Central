@@ -236,6 +236,34 @@ class TestEosCockpitLib(unittest.TestCase):
         review_task = next(t for t in ws["tasks"]["tasks"] if t["label"] == "EOS: Run Two-Model Scorecard Audit")
         self.assertEqual(review_task["options"]["cwd"], "${fileWorkspaceFolder}")
 
+    def test_reclaim_group_removes_clean_submodule_worktree(self):
+        pinned, _ = _init_repo_with_origin(self.dev_root, "ExpressiveOS", branch="main")
+        _, sub_bare = _init_repo_with_origin(self.dev_root, "submod_lib", branch="main")
+        launcher, _ = _init_repo_with_origin(self.dev_root, "ExpressiveLauncher", branch="codex/pixel-parity")
+        subprocess.run(
+            ["git", "-C", str(launcher), "-c", "protocol.file.allow=always", "submodule", "add", str(sub_bare), "submod"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=True,
+        )
+        _git(launcher, "commit", "-m", "add submodule")
+        _git(launcher, "push", "origin", "codex/pixel-parity")
+
+        el_sub_wt = self.dev_root / "el-triage-20261211-submod"
+        _git(launcher, "worktree", "add", "-b", "fix/submod-merged", str(el_sub_wt), "origin/codex/pixel-parity")
+        subprocess.run(
+            ["git", "-C", str(el_sub_wt), "-c", "protocol.file.allow=always", "submodule", "update", "--init"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=True,
+        )
+
+        removed = cockpit.reclaim_group(2, developer_root=self.dev_root, pinned_root=pinned)
+        self.assertIn(str(el_sub_wt.resolve()), removed)
+        self.assertFalse(el_sub_wt.exists())
+
 
 if __name__ == "__main__":
     unittest.main()
