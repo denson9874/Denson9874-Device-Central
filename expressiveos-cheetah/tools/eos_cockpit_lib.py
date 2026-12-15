@@ -65,13 +65,16 @@ class DiskAuditReport:
 
 
 def _run_git(repo: Path, *args: str, timeout: int = 30) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["git", "-C", str(repo), *args],
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-        check=False,
-    )
+    try:
+        return subprocess.run(
+            ["git", "-C", str(repo), *args],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        return subprocess.CompletedProcess(args=["git", "-C", str(repo), *args], returncode=124, stdout="", stderr=str(exc))
 
 
 def _dir_size_bytes(target: Path) -> int:
@@ -124,20 +127,33 @@ def inspect_repo(path: Path) -> RepoStatus:
 
     st_res = _run_git(resolved, "status", "--porcelain")
     dirty_lines = [ln for ln in st_res.stdout.splitlines() if ln.strip()] if st_res.returncode == 0 else ["?"]
-    if (resolved / ".git").is_dir():
+    ign_res = _run_git(resolved, "status", "--porcelain", "--ignored=matching", "--untracked-files=all")
+    if ign_res.returncode != 0:
         ign_res = _run_git(resolved, "status", "--porcelain", "--ignored")
-        if ign_res.returncode == 0:
-            for ln in ign_res.stdout.splitlines():
-                if ln.startswith("!! "):
-                    ign_path = ln[3:].strip().strip('"')
-                    if IGNORED_SENSITIVE_RE.search(ign_path):
-                        dirty_lines.append(f"!secret:{ign_path}")
+    if ign_res.returncode == 0:
+        for ln in ign_res.stdout.splitlines():
+            if ln.startswith("!! "):
+                ign_path = ln[3:].strip().strip('"').rstrip("/")
+                if IGNORED_SENSITIVE_RE.search(ign_path):
+                    dirty_lines.append(f"!secret:{ign_path}")
+                elif (resolved / ign_path).is_dir():
+                    for root_d, _, files_d in os.walk(resolved / ign_path):
+                        if any(IGNORED_SENSITIVE_RE.search(fn) for fn in files_d):
+                            dirty_lines.append(f"!secret_in:{ign_path}")
+                            break
     if (resolved / ".gitmodules").is_file():
         sub_st = _run_git(resolved, "submodule", "foreach", "--quiet", "--recursive", "git status --porcelain")
         if sub_st.returncode != 0:
             dirty_lines.append("?submodule")
         else:
             dirty_lines.extend(ln for ln in sub_st.stdout.splitlines() if ln.strip())
+        sub_unp = _run_git(
+            resolved, "submodule", "foreach", "--quiet", "--recursive", "git rev-list --count HEAD --not --remotes"
+        )
+        if sub_unp.returncode != 0 or any(
+            ln.strip().isdigit() and int(ln.strip()) > 0 for ln in sub_unp.stdout.splitlines()
+        ):
+            dirty_lines.append("?submodule_unpushed")
     dirty_count = len(dirty_lines)
 
     rem_res = _run_git(resolved, "remote")
@@ -211,10 +227,28 @@ def audit_reclaimable_disk(
     build_out = pinned / "build_output"
     if build_out.is_dir():
         for child in sorted(build_out.iterdir()):
+            lex_child = os.path.abspath(str(child))
+            has_sensitive = bool(IGNORED_SENSITIVE_RE.search(child.name))
+            if not has_sensitive and child.is_dir() and not child.is_symlink():
+                for _, _, files_b in os.walk(child):
+                    if any(IGNORED_SENSITIVE_RE.search(fn) for fn in files_b):
+                        has_sensitive = True
+                        break
+            if has_sensitive:
+                report.protected.append(
+                    {
+                        "path": lex_child,
+                        "name": child.name,
+                        "reason": "sensitive key/secret inside build_output",
+                        "size_bytes": 0 if child.is_symlink() else _dir_size_bytes(child),
+                    }
+                )
+                seen_protected.add(lex_child)
+                continue
             sz = 0 if child.is_symlink() else _dir_size_bytes(child)
             report.group1_build_output.append(
                 {
-                    "path": os.path.abspath(str(child)),
+                    "path": lex_child,
                     "name": child.name,
                     "size_bytes": sz,
                     "reason": "stale local build_output artifact",
@@ -452,7 +486,7 @@ def update_code_workspace(
                 {
                     "label": "EOS: Run Two-Model Scorecard Audit",
                     "type": "shell",
-                    "command": f"perl -e 'alarm 240; exec @ARGV' -- \"{review_script}\"",
+                    "command": f"perl -e 'alarm 390; exec @ARGV' -- \"{review_script}\" --timeout 360",
                     "options": {"cwd": "${fileWorkspaceFolder}"},
                     "group": {"kind": "build", "isDefault": True},
                     "problemMatcher": [],

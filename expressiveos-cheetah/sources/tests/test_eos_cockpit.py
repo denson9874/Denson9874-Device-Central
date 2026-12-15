@@ -292,6 +292,32 @@ class TestEosCockpitLib(unittest.TestCase):
         g2_paths = {os.path.abspath(str(x["path"])) for x in rep.group2_el_clones}
         self.assertNotIn(os.path.abspath(str(el_ks)), g2_paths)
 
+        # Linked worktree (`.git` file, not directory!) containing gitignored `.dev.vars` must ALSO be PROTECTED
+        (pinned / ".gitignore").write_text(".dev.vars\n*.jks\n", encoding="utf-8")
+        _git(pinned, "add", ".gitignore")
+        _git(pinned, "commit", "-m", "ignore dev.vars")
+        _git(pinned, "push", "origin", "main")
+        rom_build = pinned / "rom_build"
+        rom_build.mkdir(exist_ok=True)
+        kit_wt_secret = rom_build / "kit-has-dev-vars"
+        _git(pinned, "worktree", "add", "-b", "chore/kit-dev-vars", str(kit_wt_secret), "origin/main")
+        (kit_wt_secret / "tools").mkdir()
+        (kit_wt_secret / "tools" / ".dev.vars").write_text("SECRET_TOKEN=xyz\n", encoding="utf-8")
+
+        # Stray `.pk8` inside `build_output` must ALSO be PROTECTED
+        stray_key = build_out / "stray-release.pk8"
+        stray_key.write_bytes(b"PK8KEY")
+
+        rep2 = cockpit.audit_reclaimable_disk(developer_root=self.dev_root, pinned_root=pinned)
+        g1_paths2 = {os.path.abspath(str(x["path"])) for x in rep2.group1_build_output}
+        g3_paths2 = {os.path.abspath(str(x["path"])) for x in rep2.group3_kit_worktrees}
+        prot_paths2 = {os.path.abspath(str(x["path"])) for x in rep2.protected}
+
+        self.assertNotIn(os.path.abspath(str(kit_wt_secret)), g3_paths2)
+        self.assertIn(os.path.abspath(str(kit_wt_secret)), prot_paths2)
+        self.assertNotIn(os.path.abspath(str(stray_key)), g1_paths2)
+        self.assertIn(os.path.abspath(str(stray_key)), prot_paths2)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -13,7 +13,7 @@ import sys
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
 DEFAULT_COCKPIT_ROOT = Path("/Users/densond/Developer/eos-cockpit")
@@ -77,13 +77,16 @@ class Scorecard:
 
 
 def _git(repo: Path, *args: str, timeout: int = 30) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["git", "-C", str(repo), *args],
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-        check=False,
-    )
+    try:
+        return subprocess.run(
+            ["git", "-C", str(repo), *args],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        return subprocess.CompletedProcess(args=["git", "-C", str(repo), *args], returncode=124, stdout="", stderr=str(exc))
 
 
 def _now_et() -> str:
@@ -437,7 +440,7 @@ def run_review(
     base_ref: str = "origin/main",
     caller_harness: str = "antigravity",
     reviewer_cmd: Optional[List[str]] = None,
-    timeout_sec: int = 180,
+    timeout_sec: int = 360,
     packet_only: bool = False,
     cockpit_root: Path = DEFAULT_COCKPIT_ROOT,
 ) -> Scorecard:
@@ -658,7 +661,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--base", default="", help="Base git ref (default: auto-detect origin/main or origin/expressiveos-2.0)")
     parser.add_argument("--caller-harness", default="")
     parser.add_argument("--cockpit-root", default=str(DEFAULT_COCKPIT_ROOT))
-    parser.add_argument("--timeout", type=int, default=180)
+    parser.add_argument("--timeout", type=int, default=360)
     parser.add_argument("--packet-only", action="store_true")
     ns = parser.parse_args(argv)
 
