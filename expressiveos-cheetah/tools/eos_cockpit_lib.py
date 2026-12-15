@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -37,6 +38,10 @@ ALWAYS_PROTECTED_DIRNAMES = {
     "ExpressiveOS-keys-backup",
     "kit-silk-aurora",
 }
+IGNORED_SENSITIVE_RE = re.compile(
+    r"(?:^|/)(?:keybox\.xml|keystore\.properties|\.dev\.vars|\.env(?:\.[^/]+)?|.*\.(?:jks|keystore|pk8|p12))$",
+    re.IGNORECASE,
+)
 
 
 @dataclass
@@ -119,6 +124,14 @@ def inspect_repo(path: Path) -> RepoStatus:
 
     st_res = _run_git(resolved, "status", "--porcelain")
     dirty_lines = [ln for ln in st_res.stdout.splitlines() if ln.strip()] if st_res.returncode == 0 else ["?"]
+    if (resolved / ".git").is_dir():
+        ign_res = _run_git(resolved, "status", "--porcelain", "--ignored")
+        if ign_res.returncode == 0:
+            for ln in ign_res.stdout.splitlines():
+                if ln.startswith("!! "):
+                    ign_path = ln[3:].strip().strip('"')
+                    if IGNORED_SENSITIVE_RE.search(ign_path):
+                        dirty_lines.append(f"!secret:{ign_path}")
     if (resolved / ".gitmodules").is_file():
         sub_st = _run_git(resolved, "submodule", "foreach", "--quiet", "--recursive", "git status --porcelain")
         if sub_st.returncode != 0:
@@ -194,14 +207,14 @@ def audit_reclaimable_disk(
         if keys_cand.exists():
             add_protected(keys_cand, "critical ROM signing keys backup")
 
-    # Group 1: stale artifacts inside pinned_root/build_output
+    # Group 1: stale artifacts inside pinned_root/build_output (preserve lexical path; never dereference symlinks!)
     build_out = pinned / "build_output"
     if build_out.is_dir():
         for child in sorted(build_out.iterdir()):
-            sz = _dir_size_bytes(child)
+            sz = 0 if child.is_symlink() else _dir_size_bytes(child)
             report.group1_build_output.append(
                 {
-                    "path": str(child.resolve()),
+                    "path": os.path.abspath(str(child)),
                     "name": child.name,
                     "size_bytes": sz,
                     "reason": "stale local build_output artifact",
@@ -279,19 +292,34 @@ def audit_reclaimable_disk(
     return report
 
 
-def reclaim_protected_guard(target: Path, report: DiskAuditReport) -> None:
-    resolved = str(target.resolve())
-    prot_set = {str(Path(str(x["path"])).resolve()) for x in report.protected}
-    if resolved in prot_set:
-        raise ValueError(f"Refusing to delete protected path: {resolved}")
+def reclaim_protected_guard(
+    target: Path,
+    report: DiskAuditReport,
+    expected_parent: Optional[Path] = None,
+) -> None:
+    lex_target = os.path.abspath(str(target))
+    prot_lex = {os.path.abspath(str(x["path"])) for x in report.protected}
+    prot_real = {str(Path(str(x["path"])).resolve()) for x in report.protected}
 
-    allowed_set = {
-        str(Path(str(x["path"])).resolve())
+    if lex_target in prot_lex:
+        raise ValueError(f"Refusing to delete protected path: {lex_target}")
+
+    allowed_lex = {
+        os.path.abspath(str(x["path"]))
         for grp in (report.group1_build_output, report.group2_el_clones, report.group3_kit_worktrees)
         for x in grp
     }
-    if resolved not in allowed_set:
-        raise ValueError(f"Path is not in any verified reclaimable group: {resolved}")
+    if lex_target not in allowed_lex:
+        raise ValueError(f"Path is not in any verified reclaimable group: {lex_target}")
+
+    if expected_parent is not None:
+        exp_parent_real = expected_parent.resolve()
+        if Path(lex_target).parent.resolve() != exp_parent_real:
+            raise ValueError(f"Candidate parent is outside expected cleanup container {exp_parent_real}: {lex_target}")
+        if not os.path.islink(lex_target):
+            real_target = Path(lex_target).resolve()
+            if str(real_target) in prot_real or exp_parent_real not in real_target.parents:
+                raise ValueError(f"Resolved target escapes cleanup container {exp_parent_real}: {real_target}")
 
 
 def reclaim_group(
@@ -307,18 +335,26 @@ def reclaim_group(
         2: report.group2_el_clones,
         3: report.group3_kit_worktrees,
     }[group_num]
+    expected_parent = {
+        1: pinned_root.resolve() / "build_output",
+        2: developer_root.resolve(),
+        3: pinned_root.resolve() / "rom_build",
+    }[group_num]
 
     removed: List[str] = []
     for item in items:
-        target = Path(str(item["path"])).resolve()
-        reclaim_protected_guard(target, report)
-        if not target.exists():
+        lex_str = os.path.abspath(str(item["path"]))
+        target = Path(lex_str)
+        reclaim_protected_guard(target, report, expected_parent=expected_parent)
+        if not os.path.lexists(lex_str):
             continue
-        if (target / ".git").is_file():
+        if os.path.islink(lex_str):
+            os.unlink(lex_str)
+        elif (target / ".git").is_file() and not os.path.islink(str(target / ".git")):
             common_res = _run_git(target, "rev-parse", "--path-format=absolute", "--git-common-dir", timeout=15)
             common_dir = Path(common_res.stdout.strip()) if common_res.returncode == 0 and common_res.stdout.strip() else pinned_root.resolve() / ".git"
             res = subprocess.run(
-                ["git", f"--git-dir={common_dir}", "worktree", "remove", str(target)],
+                ["git", f"--git-dir={common_dir}", "worktree", "remove", lex_str],
                 capture_output=True,
                 text=True,
                 timeout=60,
@@ -326,19 +362,19 @@ def reclaim_group(
             )
             if res.returncode != 0 and "working trees containing submodules cannot be moved or removed" in res.stderr:
                 res = subprocess.run(
-                    ["git", f"--git-dir={common_dir}", "worktree", "remove", "--force", str(target)],
+                    ["git", f"--git-dir={common_dir}", "worktree", "remove", "--force", lex_str],
                     capture_output=True,
                     text=True,
                     timeout=60,
                     check=False,
                 )
             if res.returncode != 0:
-                raise RuntimeError(f"git worktree remove failed for {target}: {res.stderr.strip()}")
-        elif target.is_dir() and not target.is_symlink():
-            shutil.rmtree(target)
+                raise RuntimeError(f"git worktree remove failed for {lex_str}: {res.stderr.strip()}")
+        elif target.is_dir():
+            shutil.rmtree(lex_str)
         else:
-            target.unlink()
-        removed.append(str(target))
+            os.unlink(lex_str)
+        removed.append(lex_str)
     return removed
 
 

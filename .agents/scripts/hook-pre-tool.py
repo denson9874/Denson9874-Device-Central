@@ -80,7 +80,7 @@ SCORECARD_JSON_RE = re.compile(
     re.IGNORECASE,
 )
 INLINE_SCORECARD_RE = re.compile(
-    r"[^\s'\"/]*scorecard[^\s'\"/]*\.json",
+    r"[^\s'\"/]*scorecard[^\s'\"/]*\.json|\bcockpit_review\b.*\b(?:run_review|_write_scorecard_files)\b",
     re.IGNORECASE,
 )
 SAFE_REDIR_PREFIXES = ("/dev/", "/tmp/", "/private/tmp/", ".reference/reports/")
@@ -692,6 +692,19 @@ def _read_origin_repo_slug(toplevel: Optional[Path]) -> Optional[str]:
             return slug
     except Exception:
         return None
+    return None
+
+
+def _extract_gh_match_head_commit(args: List[str], env_vars: dict[str, str]) -> Optional[str]:
+    i = 0
+    n = len(args)
+    while i < n:
+        a = _expand_shell_vars(args[i], env_vars)
+        if a == "--match-head-commit" and i + 1 < n:
+            return _expand_shell_vars(args[i + 1], env_vars).strip().lower()
+        if a.startswith("--match-head-commit="):
+            return a.split("=", 1)[1].strip().lower()
+        i += 1
     return None
 
 
@@ -1307,8 +1320,11 @@ def evaluate_segments(
                 elif cmd == "gh":
                     gh_pos = parse_positionals(args, GH_VAL_FLAGS)
                     if len(gh_pos) >= 2 and gh_pos[0] == "pr" and gh_pos[1] == "merge":
+                        expanded_args = [_expand_shell_vars(a, env_vars) for a in args]
+                        if "--admin" in expanded_args:
+                            return ("deny", "Blocked `gh pr merge --admin`: bypassing branch protection is prohibited.")
                         targets_ota = "expressiveos_ota" in str(eff_cwd).lower() or any(
-                            "expressiveos_ota" in _expand_shell_vars(a, env_vars).lower() for a in args
+                            "expressiveos_ota" in a.lower() for a in expanded_args
                         )
                         if targets_ota:
                             force_ask_hit = (
@@ -1331,6 +1347,13 @@ def evaluate_segments(
                             )
                             if not ok_card:
                                 return ("deny", f"Blocked `gh pr merge`: {card_msg} Run `cockpit-review.sh` first.")
+                            expected_sha = read_git_head_sha(toplevel) or ""
+                            match_sha = _extract_gh_match_head_commit(args, env_vars)
+                            if not match_sha or match_sha != expected_sha:
+                                return (
+                                    "deny",
+                                    f"Blocked `gh pr merge`: pass `--match-head-commit {expected_sha}` so GitHub binds the merge atomically to the reviewed commit.",
+                                )
                     elif len(gh_pos) >= 2 and gh_pos[0] == "pr" and gh_pos[1] == "create":
                         if not _has_flag_skipping_vals(args, "--draft", "d", GH_PR_CREATE_VAL_FLAGS):
                             force_ask_hit = force_ask_hit or "`gh pr create` without `--draft` opens a ready-for-review PR; pass `--draft` first or confirm."

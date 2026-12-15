@@ -210,10 +210,15 @@ def run_deterministic_gates(
         sh_ok = True
         sh_err = ""
         for sf in sh_files:
-            r = subprocess.run(["/bin/bash", "-n", str(sf)], capture_output=True, text=True, timeout=30, check=False)
-            if r.returncode != 0:
+            try:
+                r = subprocess.run(["/bin/bash", "-n", str(sf)], capture_output=True, text=True, timeout=30, check=False)
+                if r.returncode != 0:
+                    sh_ok = False
+                    sh_err = r.stderr.strip() or f"Syntax error in {sf.name}"
+                    break
+            except (subprocess.TimeoutExpired, OSError) as exc:
                 sh_ok = False
-                sh_err = r.stderr.strip() or f"Syntax error in {sf.name}"
+                sh_err = f"{sf.name}: {exc}"
                 break
         all_ok = all_ok and sh_ok
         checks.append(
@@ -244,12 +249,17 @@ def run_deterministic_gates(
         xml_ok = True
         xml_err = ""
         for xf in xml_files:
-            r = subprocess.run(
-                ["xmllint", "--noout", str(xf)], capture_output=True, text=True, timeout=30, check=False
-            )
-            if r.returncode != 0:
+            try:
+                r = subprocess.run(
+                    ["xmllint", "--noout", str(xf)], capture_output=True, text=True, timeout=30, check=False
+                )
+                if r.returncode != 0:
+                    xml_ok = False
+                    xml_err = r.stderr.strip() or f"Malformed XML in {xf.name}"
+                    break
+            except (subprocess.TimeoutExpired, OSError) as exc:
                 xml_ok = False
-                xml_err = r.stderr.strip() or f"Malformed XML in {xf.name}"
+                xml_err = f"{xf.name}: {exc}"
                 break
         all_ok = all_ok and xml_ok
         checks.append(
@@ -263,34 +273,43 @@ def run_deterministic_gates(
             all_ok = False
             checks.append({"name": "Android Boot-Safety Static Gate", "passed": False, "detail": "check-boot-safety.py missing"})
         else:
-            r = subprocess.run(
-                [sys.executable, "-B", str(bs_script), *jvm_files],
-                capture_output=True,
-                text=True,
-                timeout=30,
-                check=False,
-            )
-            bs_ok = r.returncode == 0
+            try:
+                r = subprocess.run(
+                    [sys.executable, "-B", str(bs_script), *jvm_files],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                    check=False,
+                )
+                bs_ok = r.returncode == 0
+                lines = (r.stdout.strip() or r.stderr.strip()).splitlines()
+                detail = lines[-1] if lines else "ran"
+            except (subprocess.TimeoutExpired, OSError) as exc:
+                bs_ok = False
+                detail = str(exc)
             all_ok = all_ok and bs_ok
-            detail = (r.stdout.strip() or r.stderr.strip()).splitlines()[-1] if (r.stdout or r.stderr) else "ran"
             checks.append({"name": "Android Boot-Safety Static Gate", "passed": bs_ok, "detail": detail})
 
     return GateResult(passed=all_ok, checks=checks, changed_files=changed)
 
 
-def _build_diff_packet(repo: Path, base_ref: str, branch: str, head_sha: str, gate: GateResult) -> str:
+def _build_diff_packet(repo: Path, base_ref: str, branch: str, head_sha: str, gate: GateResult) -> Tuple[str, bool]:
     log_res = _git(repo, "log", "--oneline", f"{base_ref}..HEAD")
     stat_res = _git(repo, "diff", "--stat", f"{base_ref}...HEAD")
     diff_res = _git(repo, "diff", f"{base_ref}...HEAD", timeout=45)
     raw_diff = diff_res.stdout
-    max_chars = 140_000
-    if len(raw_diff) > max_chars:
-        raw_diff = raw_diff[:max_chars] + f"\n\n... [DIFF TRUNCATED AT {max_chars} CHARS] ...\n"
+    max_chars = 240_000
+    truncated = len(raw_diff) > max_chars
+    if truncated:
+        raw_diff = (
+            raw_diff[:max_chars]
+            + f"\n\n... [DIFF TRUNCATED AT {max_chars} CHARS — INSPECT REMAINING CHANGED FILES DIRECTLY ON DISK IN {repo}] ...\n"
+        )
 
     gate_lines = "\n".join(
         f"- [{'PASS' if c['passed'] else 'FAIL'}] {c['name']}: {c['detail']}" for c in gate.checks
     )
-    return (
+    text = (
         f"# ExpressiveOS Cockpit Diff Review Packet\n\n"
         f"- **Repository:** `{repo.name}` (`{repo}`)\n"
         f"- **Branch:** `{branch}` (base `{base_ref}`, HEAD `{head_sha}`)\n"
@@ -300,6 +319,7 @@ def _build_diff_packet(repo: Path, base_ref: str, branch: str, head_sha: str, ga
         f"## Diff Stat\n```\n{stat_res.stdout.strip()}\n```\n\n"
         f"## Unified Diff\n```diff\n{raw_diff}\n```\n"
     )
+    return text, truncated
 
 
 def _parse_reviewer_output(raw_stdout: str) -> Dict[str, object]:
@@ -433,7 +453,9 @@ def run_review(
 
     rep_dir = repo / ".reference" / "reports"
     rep_dir.mkdir(parents=True, exist_ok=True)
-    packet = _build_diff_packet(repo, base_ref=base_ref, branch=branch, head_sha=head_sha, gate=gate)
+    packet, packet_truncated = _build_diff_packet(
+        repo, base_ref=base_ref, branch=branch, head_sha=head_sha, gate=gate
+    )
     packet_path = rep_dir / "cockpit-diff-packet.md"
     packet_path.write_text(packet, encoding="utf-8")
 
@@ -606,6 +628,9 @@ def run_review(
         _write_scorecard_files(repo, cockpit_root, card)
         return card
 
+    risks_list = list(parsed["risks"])
+    if packet_truncated:
+        risks_list.append("Diff packet exceeded 240,000 chars; reviewer was instructed to inspect remaining changed files directly on disk.")
     card = Scorecard(
         repo=repo.name,
         branch=branch,
@@ -619,7 +644,7 @@ def run_review(
         plain_summary=str(parsed["plain_summary"]),
         blast_radius=str(parsed["blast_radius"]),
         blockers=list(parsed["blockers"]),
-        risks=list(parsed["risks"]),
+        risks=risks_list,
         checks=gate.checks,
         timestamp_et=_now_et(),
     )

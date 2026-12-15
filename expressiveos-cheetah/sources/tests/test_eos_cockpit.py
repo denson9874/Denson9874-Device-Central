@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -263,6 +264,33 @@ class TestEosCockpitLib(unittest.TestCase):
         removed = cockpit.reclaim_group(2, developer_root=self.dev_root, pinned_root=pinned)
         self.assertIn(str(el_sub_wt.resolve()), removed)
         self.assertFalse(el_sub_wt.exists())
+
+    def test_build_output_symlink_never_deletes_outside_target_and_ignored_keystore_protects_clone(self):
+        pinned, _ = _init_repo_with_origin(self.dev_root, "ExpressiveOS", branch="main")
+        precious = self.td / "precious_keys"
+        precious.mkdir()
+        (precious / "keep.txt").write_text("do not delete\n", encoding="utf-8")
+
+        build_out = pinned / "build_output"
+        build_out.mkdir()
+        sym = build_out / "link-to-precious"
+        sym.symlink_to(precious)
+
+        cockpit.reclaim_group(1, developer_root=self.dev_root, pinned_root=pinned)
+        self.assertFalse(sym.exists() or sym.is_symlink())
+        self.assertTrue((precious / "keep.txt").is_file(), "Symlink target outside build_output was deleted!")
+
+        # Standalone merged el-triage-* clone containing a gitignored .jks keystore must be PROTECTED
+        el_ks, _ = _init_repo_with_origin(self.dev_root, "el-triage-20261210-ks", branch="codex/pixel-parity")
+        (el_ks / ".gitignore").write_text("*.jks\n", encoding="utf-8")
+        _git(el_ks, "add", ".gitignore")
+        _git(el_ks, "commit", "-m", "ignore jks")
+        _git(el_ks, "push", "origin", "codex/pixel-parity")
+        (el_ks / "local-signing.jks").write_bytes(b"KEYSTORE")
+
+        rep = cockpit.audit_reclaimable_disk(developer_root=self.dev_root, pinned_root=pinned)
+        g2_paths = {os.path.abspath(str(x["path"])) for x in rep.group2_el_clones}
+        self.assertNotIn(os.path.abspath(str(el_ks)), g2_paths)
 
 
 if __name__ == "__main__":

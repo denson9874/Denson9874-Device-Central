@@ -452,7 +452,7 @@ class TestHookPreTool(unittest.TestCase):
         dec_self, _ = self.eval_cmd("gh pr merge 42 --squash", cwd=self.wt)
         self.assertEqual(dec_self, "deny")
 
-        # Matching SHA + opposite harness GO -> allow on component repo, still force_ask on expressiveos_ota
+        # Matching SHA + opposite harness GO + --match-head-commit <sha> -> allow on component repo, still force_ask on expressiveos_ota
         (rep_dir / "latest-scorecard.json").write_text(
             json.dumps({
                 "verdict": "GO",
@@ -462,7 +462,17 @@ class TestHookPreTool(unittest.TestCase):
             }),
             encoding="utf-8",
         )
-        dec_ok, _ = self.eval_cmd("gh pr merge 42 --squash", cwd=self.wt)
+        # Missing --match-head-commit -> deny (prevents merging a different PR # or unreviewed remote commit)
+        dec_no_match_flag, _ = self.eval_cmd("gh pr merge 42 --squash", cwd=self.wt)
+        self.assertEqual(dec_no_match_flag, "deny")
+        # Mismatched --match-head-commit -> deny
+        dec_wrong_match, _ = self.eval_cmd(f"gh pr merge 9999 --squash --match-head-commit {'2222' * 10}", cwd=self.wt)
+        self.assertEqual(dec_wrong_match, "deny")
+        # --admin bypass -> deny
+        dec_admin, _ = self.eval_cmd(f"gh pr merge 42 --squash --admin --match-head-commit {'abcd' * 10}", cwd=self.wt)
+        self.assertEqual(dec_admin, "deny")
+        # Exact --match-head-commit matching HEAD and GO scorecard -> allow
+        dec_ok, _ = self.eval_cmd(f"gh pr merge 42 --squash --match-head-commit {'abcd' * 10}", cwd=self.wt)
         self.assertEqual(dec_ok, "allow")
         dec_ota, _ = self.eval_cmd("gh pr merge 21 -R denson9874/expressiveos_ota --squash", cwd=self.wt)
         self.assertEqual(dec_ota, "force_ask")
