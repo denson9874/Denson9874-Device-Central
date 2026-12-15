@@ -195,6 +195,47 @@ class TestEosCockpitLib(unittest.TestCase):
         self.assertEqual(st.branch, "expressiveos-2.0")
         self.assertEqual(st.dirty_count, 0)
 
+    def test_pushed_unmerged_topic_worktree_protected_and_group2_uses_git_worktree_remove(self):
+        pinned, _ = _init_repo_with_origin(self.dev_root, "ExpressiveOS", branch="main")
+        launcher, _ = _init_repo_with_origin(self.dev_root, "ExpressiveLauncher", branch="codex/pixel-parity")
+
+        # Linked worktree 1: pushed topic branch NOT merged into origin/codex/pixel-parity -> MUST BE PROTECTED
+        el_open_pr = self.dev_root / "el-triage-20261212-unfolded-clear-all"
+        _git(launcher, "worktree", "add", "-b", "fix/unfolded-clear-all", str(el_open_pr), "origin/codex/pixel-parity")
+        (el_open_pr / "OverviewState.kt").write_text("class OverviewState\n", encoding="utf-8")
+        _git(el_open_pr, "add", "OverviewState.kt")
+        _git(el_open_pr, "commit", "-m", "open draft PR commit")
+        _git(el_open_pr, "push", "-u", "origin", "fix/unfolded-clear-all")
+
+        # Linked worktree 2: topic branch already merged into origin/codex/pixel-parity -> RECLAIMABLE Group 2
+        el_merged_wt = self.dev_root / "el-triage-20261211-header-glass"
+        _git(launcher, "worktree", "add", "-b", "fix/header-glass", str(el_merged_wt), "origin/codex/pixel-parity")
+
+        report = cockpit.audit_reclaimable_disk(developer_root=self.dev_root, pinned_root=pinned)
+        g2_paths = {Path(x["path"]).resolve() for x in report.group2_el_clones}
+        prot_paths = {Path(x["path"]).resolve() for x in report.protected}
+
+        self.assertNotIn(el_open_pr.resolve(), g2_paths)
+        self.assertIn(el_open_pr.resolve(), prot_paths)
+        self.assertIn(el_merged_wt.resolve(), g2_paths)
+
+        # Reclaiming Group 2 must use `git worktree remove` cleanly so ExpressiveLauncher has no stale worktree registration
+        removed = cockpit.reclaim_group(2, developer_root=self.dev_root, pinned_root=pinned)
+        self.assertIn(str(el_merged_wt.resolve()), removed)
+        self.assertFalse(el_merged_wt.exists())
+        wt_list = _git(launcher, "worktree", "list")
+        self.assertNotIn("el-triage-20261211-header-glass", wt_list)
+        self.assertTrue((launcher / ".git" / "worktrees" / "el-triage-20261212-unfolded-clear-all").is_dir())
+        self.assertFalse((launcher / ".git" / "worktrees" / "el-triage-20261211-header-glass").exists())
+
+        # Also check VS Code multi-root tasks include `${fileWorkspaceFolder}` cwd
+        cockpit_root = self.dev_root / "eos-cockpit"
+        (cockpit_root / "device-central").mkdir(parents=True)
+        ws_file = self.dev_root / "ExpressiveOS-Cockpit.code-workspace"
+        ws = cockpit.update_code_workspace(ws_file, cockpit_root, launcher, pinned)
+        review_task = next(t for t in ws["tasks"]["tasks"] if t["label"] == "EOS: Run Two-Model Scorecard Audit")
+        self.assertEqual(review_task["options"]["cwd"], "${fileWorkspaceFolder}")
+
 
 if __name__ == "__main__":
     unittest.main()

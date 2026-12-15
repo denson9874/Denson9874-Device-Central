@@ -76,7 +76,11 @@ LOCK_OR_PIN_FILE_RE = re.compile(
     r"(?:^|/)(?:package-lock\.json|expressiveos-cheetah/launcher/launcher\.conf)$"
 )
 SCORECARD_JSON_RE = re.compile(
-    r"(?:^|/)(?:latest-scorecard|cockpit-scorecard)[^/]*\.json$",
+    r"(?:^|/)[^/]*scorecard[^/]*\.json$",
+    re.IGNORECASE,
+)
+INLINE_SCORECARD_RE = re.compile(
+    r"[^\s'\"/]*scorecard[^\s'\"/]*\.json",
     re.IGNORECASE,
 )
 SAFE_REDIR_PREFIXES = ("/dev/", "/tmp/", "/private/tmp/", ".reference/reports/")
@@ -668,24 +672,63 @@ def read_git_head_sha(toplevel: Optional[Path]) -> Optional[str]:
     return None
 
 
+def _read_origin_repo_slug(toplevel: Optional[Path]) -> Optional[str]:
+    if toplevel is None:
+        return None
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(toplevel), "config", "--get", "remote.origin.url"],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+        )
+        url = out.stdout.strip()
+        m = re.search(r"github\.com[:/]([^/]+/[^/\s]+?)(?:\.git)?$", url, re.IGNORECASE)
+        if m:
+            slug = m.group(1).lower()
+            if slug == "denson9874/expressiveos":
+                return "denson9874/denson9874-device-central"
+            return slug
+    except Exception:
+        return None
+    return None
+
+
+def _extract_gh_target_repo(args: List[str], env_vars: dict[str, str]) -> Optional[str]:
+    i = 0
+    n = len(args)
+    while i < n:
+        a = _expand_shell_vars(args[i], env_vars)
+        if a in ("-R", "--repo") and i + 1 < n:
+            slug = _expand_shell_vars(args[i + 1], env_vars).strip().lower().removesuffix(".git")
+            return "denson9874/denson9874-device-central" if slug == "denson9874/expressiveos" else slug
+        if a.startswith("--repo="):
+            slug = a.split("=", 1)[1].strip().lower().removesuffix(".git")
+            return "denson9874/denson9874-device-central" if slug == "denson9874/expressiveos" else slug
+        m = re.search(r"github\.com/([^/]+/[^/]+)/pull/\d+", a, re.IGNORECASE)
+        if m:
+            slug = m.group(1).lower()
+            return "denson9874/denson9874-device-central" if slug == "denson9874/expressiveos" else slug
+        i += 1
+    return None
+
+
 def verify_merge_scorecard(
     toplevel: Optional[Path],
     cockpit_root: Path = DEFAULT_COCKPIT_ROOT,
     active_harness: str = "antigravity",
 ) -> Tuple[bool, str]:
+    del cockpit_root
     if toplevel is None:
         return False, "No git repository detected for `gh pr merge` scorecard verification."
     head_sha = read_git_head_sha(toplevel)
     if not head_sha:
         return False, f"Unable to resolve HEAD commit SHA in {toplevel}."
 
-    candidates = [toplevel / ".reference" / "reports" / "latest-scorecard.json"]
-    if cockpit_root != toplevel:
-        candidates.append(cockpit_root / ".reference" / "reports" / "latest-scorecard.json")
-
-    card_path = next((p for p in candidates if p.is_file()), None)
-    if card_path is None:
-        return False, f"Missing two-model verification scorecard (`latest-scorecard.json`) for HEAD {head_sha[:12]}."
+    card_path = toplevel / ".reference" / "reports" / "latest-scorecard.json"
+    if not card_path.is_file():
+        return False, f"Missing two-model verification scorecard (`latest-scorecard.json`) in {toplevel} for HEAD {head_sha[:12]}."
 
     try:
         data = json.loads(card_path.read_text(encoding="utf-8"))
@@ -1083,6 +1126,13 @@ def evaluate_segments(
                         return res
                     force_ask_hit = force_ask_hit or res[1]
 
+        for op, target in seg.redirs:
+            if op.startswith((">", "1>", "&>", "<>")) and SCORECARD_JSON_RE.search(target.replace("\\", "/")):
+                return (
+                    "deny",
+                    f"Blocked shell redirection targeting verification scorecard (`{op} {target}`); run `cockpit-review.sh` instead.",
+                )
+
         if not tokens and seg.redirs:
             for op, target in seg.redirs:
                 if op.startswith((">", "1>", "&>")) and not _is_safe_redir_target(target, eff_cwd):
@@ -1214,6 +1264,12 @@ def evaluate_segments(
                     force_ask_hit = force_ask_hit or "`server-cleanup` deletes server build artifacts; requires Daryl's explicit go."
                 elif cmd == "eos-keys-move.sh" and "move" in args:
                     force_ask_hit = force_ask_hit or "`eos-keys-move.sh move` relocates signing keys; requires Daryl's explicit go."
+                elif cmd in ("eos-cockpit.sh", "eos_cockpit_lib.py") and "disk-reclaim" in args:
+                    force_ask_hit = force_ask_hit or "`eos-cockpit.sh disk-reclaim` deletes local disk groups; requires Daryl's explicit go."
+                elif (cmd in ("python", "python3") or cmd.startswith("python3.")) and any(
+                    os.path.basename(a) == "eos_cockpit_lib.py" for a in args
+                ) and "disk-reclaim" in args:
+                    force_ask_hit = force_ask_hit or "`eos_cockpit_lib.py disk-reclaim` deletes local disk groups; requires Daryl's explicit go."
                 elif cmd in SHELL_CMDS and args:
                     raw_script = _extract_shell_script_arg(args)
                     script_arg = os.path.basename(raw_script) if raw_script else ""
@@ -1225,6 +1281,8 @@ def evaluate_segments(
                         force_ask_hit = force_ask_hit or "`server-cleanup` deletes server build artifacts; requires Daryl's explicit go."
                     elif script_arg == "eos-keys-move.sh" and "move" in args:
                         force_ask_hit = force_ask_hit or "`eos-keys-move.sh move` requires Daryl's explicit go."
+                    elif script_arg == "eos-cockpit.sh" and "disk-reclaim" in args:
+                        force_ask_hit = force_ask_hit or "`eos-cockpit.sh disk-reclaim` deletes local disk groups; requires Daryl's explicit go."
 
                 if cmd in ("wrangler", "cf"):
                     pos = parse_positionals(args, CF_WRANGLER_VAL_FLAGS)
@@ -1259,6 +1317,15 @@ def evaluate_segments(
                             )
                         else:
                             toplevel = resolve_git_toplevel(eff_cwd)
+                            explicit_repo = _extract_gh_target_repo(args, env_vars)
+                            if explicit_repo is not None:
+                                local_slug = _read_origin_repo_slug(toplevel)
+                                if not local_slug or explicit_repo != local_slug:
+                                    return (
+                                        "deny",
+                                        f"Blocked cross-repository `gh pr merge` targeting `{explicit_repo}` from `{toplevel}`; "
+                                        "cd into the target repository checkout with its own verified HEAD scorecard first.",
+                                    )
                             ok_card, card_msg = verify_merge_scorecard(
                                 toplevel, cockpit_root=cockpit_root, active_harness=active_harness
                             )
@@ -1356,12 +1423,23 @@ def evaluate_segments(
                                     "deny",
                                     f"Blocked raw shell file overwrite (`{cmd} {op} {target}`); use native `write_file` / `edit_file` instead.",
                                 )
-                    if cmd in ("cp", "mv") and args:
+                    if cmd in ("cp", "mv", "ln", "install", "rsync") and args:
                         dest_arg = next((a for a in reversed(args) if not a.startswith("-")), "")
                         if dest_arg and SCORECARD_JSON_RE.search(dest_arg.replace("\\", "/")):
                             return (
                                 "deny",
                                 f"Blocked overwriting verification scorecard via `{cmd}`; run `cockpit-review.sh` instead.",
+                            )
+                    if cmd in ("curl", "wget") and any(INLINE_SCORECARD_RE.search(a) for a in args):
+                        return ("deny", f"Blocked writing verification scorecard via `{cmd}`; run `cockpit-review.sh` instead.")
+                    if (
+                        cmd in ("python", "python3", "node", "perl", "ruby")
+                        or cmd.startswith("python3.")
+                    ) and any(a in ("-c", "-e", "-E") or a.startswith(("-c", "-e", "-E")) for a in args):
+                        if any(INLINE_SCORECARD_RE.search(a) for a in args):
+                            return (
+                                "deny",
+                                f"Blocked inline `{cmd}` mutation referencing scorecard JSON; run `cockpit-review.sh` instead.",
                             )
                     if cmd == "tee":
                         for target in (a for a in args if not a.startswith("-")):
@@ -1380,12 +1458,62 @@ def evaluate_segments(
     return None
 
 
+def evaluate_host_catastrophic_only(segments: List[Segment], start_cwd: Path) -> Optional[Tuple[str, str]]:
+    """Minimal host-safety check used outside ExpressiveOS directories under --global-scope."""
+    eff_cwd = start_cwd
+    for seg in segments:
+        tokens, _ = unwrap_command(seg.tokens)
+        for sub_cmd in seg.substs:
+            sub_segs, sub_ok = tokenize_shell(sub_cmd)
+            res = evaluate_host_catastrophic_only(sub_segs, eff_cwd) if sub_ok else fallback_raw_check(sub_cmd)
+            if res and res[0] == "deny":
+                return res
+        if not tokens:
+            continue
+        cmd = os.path.basename(tokens[0])
+        args = tokens[1:]
+        if cmd == "cd":
+            dest_raw = next((a for a in args if not a.startswith("-")), os.path.expanduser("~"))
+            if "$" not in dest_raw:
+                p = Path(os.path.expanduser(dest_raw))
+                eff_cwd = (p if p.is_absolute() else (eff_cwd / p)).resolve()
+        elif cmd in SHELL_CMDS:
+            inner = find_shell_c_script(args)
+            if inner is not None:
+                in_segs, in_ok = tokenize_shell(inner)
+                res = evaluate_host_catastrophic_only(in_segs, eff_cwd) if in_ok else fallback_raw_check(inner)
+                if res and res[0] == "deny":
+                    return res
+        elif cmd == "rm":
+            has_r = _has_short_flag(args, "r") or _has_short_flag(args, "R") or "--recursive" in args
+            has_f = _has_short_flag(args, "f") or "--force" in args
+            if has_r and has_f:
+                for a in args:
+                    if a.startswith("-"):
+                        continue
+                    try:
+                        rp = Path(os.path.expanduser(a))
+                        resolved = (rp if rp.is_absolute() else (eff_cwd / rp)).resolve()
+                    except OSError:
+                        continue
+                    home = Path.home().resolve()
+                    if resolved in (Path("/"), home, home / "Developer", PINNED_ROOT):
+                        return ("deny", f"Blocked catastrophic `rm -rf` targeting protected root path: {a}")
+        elif cmd == "dd":
+            for a in args:
+                if a.startswith("of=/dev/"):
+                    return ("deny", f"Blocked direct raw block-device write via `dd {a}` on host.")
+    return None
+
+
 def fallback_raw_check(cmdline: str) -> Optional[Tuple[str, str]]:
     """Conservative fallback when shell quotes are unbalanced/unparseable."""
     if re.search(r"\bfastboot\b[^\n]*\b(?:flash|update|erase|flashing|oem)\b", cmdline):
         return ("force_ask", "Unparsed command contains `fastboot` mutation; requires explicit confirmation.")
     if re.search(r"\bdd\b[^\n]*\bof=/dev/", cmdline):
         return ("deny", "Unparsed command contains raw `dd of=/dev/...` write.")
+    if re.search(r"\brm\b[^\n]*-[^\n]*r[^\n]*(?:\s~(?:\s|/|$)|\s/(?:\s|$))", cmdline):
+        return ("deny", "Unparsed command contains catastrophic `rm -r` targeting `/` or `~`.")
     if re.search(r"\bgit\b[^\n]*\bpush\b[^\n]*(?:--force|-f)\b", cmdline):
         return ("force_ask", "Unparsed command contains force `git push`; requires explicit confirmation.")
     return None
@@ -1507,8 +1635,13 @@ def main(argv: Optional[List[str]] = None) -> int:
         mentions_eos = any(
             kw in cmdline_probe.lower() for kw in ("expressiveos", "eos-cockpit", "expressivelauncher")
         )
-        catastrophic_rm = bool(re.search(r"\brm\b[^\n]*-[^\n]*r", cmdline_probe))
-        if not is_in_expressiveos_scope(start_cwd, file_target, dev_root) and not mentions_eos and not catastrophic_rm:
+        if not is_in_expressiveos_scope(start_cwd, file_target, dev_root) and not mentions_eos:
+            if tool_name == "run_command" and cmdline_probe.strip():
+                segs, ok = tokenize_shell(cmdline_probe)
+                host_res = evaluate_host_catastrophic_only(segs, start_cwd) if ok else fallback_raw_check(cmdline_probe)
+                if host_res and host_res[0] == "deny":
+                    print(json.dumps(format_hook_output(protocol, host_res)))
+                    return 0
             print(json.dumps(format_hook_output(protocol, None)))
             return 0
 

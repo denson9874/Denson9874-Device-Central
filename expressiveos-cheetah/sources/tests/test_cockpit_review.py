@@ -207,6 +207,60 @@ class TestCockpitReview(unittest.TestCase):
         )
         self.assertTrue(ok, msg)
 
+    def test_claude_caller_autodetects_env_and_builds_agy_reviewer_cmd(self):
+        self.assertEqual(cr.detect_caller_harness({"CLAUDECODE": "1"}), "claude")
+        self.assertEqual(cr.detect_caller_harness({}), "antigravity")
+        cmd_for_claude = cr.build_default_reviewer_cmd("claude")
+        self.assertIn("agy", Path(cmd_for_claude[0]).name)
+        cmd_for_agy = cr.build_default_reviewer_cmd("antigravity")
+        self.assertEqual(Path(cmd_for_agy[0]).name, "claude")
+
+    def test_empty_or_base_head_diff_fails_closed_no_go(self):
+        repo = _make_feature_repo(self.td)
+        marker = self.td / "should_not_run"
+        reviewer_cmd = [
+            sys.executable,
+            "-c",
+            f"from pathlib import Path; Path({str(marker)!r}).write_text('ran'); print('{{}}')",
+        ]
+        card = cr.run_review(
+            repo_path=repo,
+            base_ref="HEAD",
+            caller_harness="antigravity",
+            reviewer_cmd=reviewer_cmd,
+            cockpit_root=self.cockpit_root,
+        )
+        self.assertEqual(card.verdict, "NO-GO")
+        self.assertFalse(marker.exists())
+
+    def test_staged_rename_to_scratch_is_treated_as_dirty_and_nearest_base_ref_selected(self):
+        repo = _make_feature_repo(self.td)
+        # Create an old `origin/main` ref and a newer `origin/codex/pixel-parity` ref closer to HEAD
+        base_sha = _git(repo, "rev-parse", "HEAD")
+        _git(repo, "update-ref", "refs/remotes/origin/main", base_sha)
+        (repo / "step1.txt").write_text("1\n", encoding="utf-8")
+        _git(repo, "add", "step1.txt")
+        _git(repo, "commit", "-m", "parity base")
+        parity_sha = _git(repo, "rev-parse", "HEAD")
+        _git(repo, "update-ref", "refs/remotes/origin/codex/pixel-parity", parity_sha)
+        (repo / "step2.txt").write_text("2\n", encoding="utf-8")
+        _git(repo, "add", "step2.txt")
+        _git(repo, "commit", "-m", "feature commit")
+
+        self.assertEqual(cr.resolve_default_base_ref(repo), "origin/codex/pixel-parity")
+
+        # Stage a tracked file rename into .superpowers/ -> MUST be treated as dirty!
+        (repo / ".superpowers").mkdir()
+        _git(repo, "mv", "README.md", ".superpowers/README.md")
+        card = cr.run_review(
+            repo_path=repo,
+            base_ref="origin/codex/pixel-parity",
+            caller_harness="antigravity",
+            cockpit_root=self.cockpit_root,
+        )
+        self.assertTrue(card.dirty)
+        self.assertEqual(card.verdict, "NO-GO")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -20,6 +20,13 @@ DEFAULT_LAUNCHER_PATH = DEFAULT_DEV_ROOT / "ExpressiveLauncher"
 DEFAULT_WORKSPACE_FILE = DEFAULT_DEV_ROOT / "ExpressiveOS-Cockpit.code-workspace"
 
 TRIAGE_DOC_NAMES = ("HANDOFF.md", "bugfix.md", "COMMUNITY_TRIAGE.md")
+INTEGRATION_REMOTE_BRANCHES = {
+    "origin/main",
+    "origin/master",
+    "origin/expressiveos-2.0",
+    "origin/codex/pixel-parity",
+    "origin/stable",
+}
 ALWAYS_PROTECTED_DIRNAMES = {
     "ExpressiveOS",
     "ExpressiveLauncher",
@@ -120,14 +127,21 @@ def inspect_repo(path: Path) -> RepoStatus:
     unpushed_count = 1
     merged_into_remote = False
     if has_remotes and head_sha:
-        unp_res = _run_git(resolved, "rev-list", "--count", "HEAD", "--not", "--remotes")
+        if (resolved / ".git").is_dir():
+            unp_res = _run_git(resolved, "rev-list", "--count", "--branches", "--not", "--remotes")
+        else:
+            unp_res = _run_git(resolved, "rev-list", "--count", "HEAD", "--not", "--remotes")
         if unp_res.returncode == 0 and unp_res.stdout.strip().isdigit():
             unpushed_count = int(unp_res.stdout.strip())
+        if (resolved / ".git").is_dir():
+            stash_res = _run_git(resolved, "stash", "list")
+            if stash_res.returncode != 0 or bool(stash_res.stdout.strip()):
+                unpushed_count = max(unpushed_count, 1)
         cont_res = _run_git(resolved, "branch", "-r", "--contains", "HEAD")
-        remote_branches = [
+        remote_branches = {
             ln.strip() for ln in cont_res.stdout.splitlines() if ln.strip() and "->" not in ln
-        ]
-        merged_into_remote = unpushed_count == 0 and len(remote_branches) > 0
+        }
+        merged_into_remote = unpushed_count == 0 and bool(remote_branches & INTEGRATION_REMOTE_BRANCHES)
 
     return RepoStatus(
         path=str(resolved),
@@ -294,8 +308,16 @@ def reclaim_group(
         reclaim_protected_guard(target, report)
         if not target.exists():
             continue
-        if group_num == 3 and (target / ".git").is_file():
-            res = _run_git(pinned_root.resolve(), "worktree", "remove", str(target), timeout=60)
+        if (target / ".git").is_file():
+            common_res = _run_git(target, "rev-parse", "--path-format=absolute", "--git-common-dir", timeout=15)
+            common_dir = Path(common_res.stdout.strip()) if common_res.returncode == 0 and common_res.stdout.strip() else pinned_root.resolve() / ".git"
+            res = subprocess.run(
+                ["git", f"--git-dir={common_dir}", "worktree", "remove", str(target)],
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
             if res.returncode != 0:
                 raise RuntimeError(f"git worktree remove failed for {target}: {res.stderr.strip()}")
         elif target.is_dir() and not target.is_symlink():
@@ -373,6 +395,7 @@ def update_code_workspace(
                     "label": "EOS: Fast Safety & Lint Gate",
                     "type": "shell",
                     "command": f"perl -e 'alarm 60; exec @ARGV' -- \"{review_script}\" --packet-only",
+                    "options": {"cwd": "${fileWorkspaceFolder}"},
                     "problemMatcher": [],
                     "presentation": {"reveal": "always", "panel": "shared"},
                 },
@@ -380,6 +403,7 @@ def update_code_workspace(
                     "label": "EOS: Run Two-Model Scorecard Audit",
                     "type": "shell",
                     "command": f"perl -e 'alarm 240; exec @ARGV' -- \"{review_script}\"",
+                    "options": {"cwd": "${fileWorkspaceFolder}"},
                     "group": {"kind": "build", "isDefault": True},
                     "problemMatcher": [],
                     "presentation": {"reveal": "always", "panel": "shared"},
@@ -419,6 +443,12 @@ def init_cockpit(
             if dst.is_symlink() or dst.exists():
                 dst.unlink()
             dst.symlink_to(src)
+
+    scorecard_link = cockpit / "triage-docs" / "LATEST-SCORECARD.md"
+    scorecard_target = cockpit / ".reference" / "reports" / "latest-scorecard.md"
+    if scorecard_link.is_symlink() or scorecard_link.exists():
+        scorecard_link.unlink()
+    scorecard_link.symlink_to(scorecard_target)
 
     update_code_workspace(
         workspace_file=workspace_file,

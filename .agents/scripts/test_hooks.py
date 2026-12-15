@@ -467,6 +467,85 @@ class TestHookPreTool(unittest.TestCase):
         dec_ota, _ = self.eval_cmd("gh pr merge 21 -R denson9874/expressiveos_ota --squash", cwd=self.wt)
         self.assertEqual(dec_ota, "force_ask")
 
+    def test_19_non_echo_redir_python_write_and_cross_repo_merge_blocked(self):
+        # Arbitrary command redirects or script writes targeting *scorecard*.json must be denied
+        for cmd in (
+            "jq -n '{}' > .reference/reports/latest-scorecard.json",
+            "head -n 5 /tmp/x > .reference/reports/my-scorecard.json",
+            "python3 -c 'open(\".reference/reports/latest-scorecard.json\", \"w\").write(\"{}\")'",
+            "ln -sf /tmp/fake.json .reference/reports/latest-scorecard.json",
+            "curl -s https://example.com -o .reference/reports/latest-scorecard.json",
+        ):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.eval_cmd(cmd, cwd=self.wt)[0], "deny")
+
+        self.assertEqual(self.mod.evaluate_file_tool({"Path": "/tmp/custom-scorecard.json"})[0], "deny")
+
+        # Cross-repo `gh pr merge -R Other/Repo` must not reuse current repo's scorecard
+        (self.wt.parent.parent / ".git" / "worktrees" / "wt" / "HEAD").write_text(
+            "abcd" * 10 + "\n", encoding="utf-8"
+        )
+        rep_dir = self.wt / ".reference" / "reports"
+        rep_dir.mkdir(parents=True, exist_ok=True)
+        (rep_dir / "latest-scorecard.json").write_text(
+            json.dumps({
+                "verdict": "GO",
+                "head_sha": "abcd" * 10,
+                "dirty": False,
+                "reviewer_harness": "claude",
+            }),
+            encoding="utf-8",
+        )
+        dec_cross, _ = self.eval_cmd("gh pr merge 99 -R ExpressiveOS/frameworks_base --squash", cwd=self.wt)
+        self.assertEqual(dec_cross, "deny")
+        dec_url, _ = self.eval_cmd("gh pr merge https://github.com/ExpressiveOS/frameworks_base/pull/99 --squash", cwd=self.wt)
+        self.assertEqual(dec_url, "deny")
+
+    def test_20_global_scope_allows_rm_rf_dist_and_pytest_outside_eos_but_blocks_home_rm_and_dd(self):
+        outside = self.td / "Sermon App"
+        outside.mkdir()
+        ok_payload = {
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Bash",
+            "tool_input": {"command": "rm -rf dist && pytest app_test.py"},
+            "cwd": str(outside),
+        }
+        p_ok = subprocess.run(
+            [sys.executable, "-B", str(PRE_SCRIPT), "--global-scope", "--developer-root", str(self.td)],
+            input=json.dumps(ok_payload),
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(p_ok.returncode, 0)
+        self.assertEqual(json.loads(p_ok.stdout), {})
+
+        for bad_cmd in ("rm -rf ~", "dd if=/dev/zero of=/dev/disk2"):
+            bad_payload = {
+                "hook_event_name": "PreToolUse",
+                "tool_name": "Bash",
+                "tool_input": {"command": bad_cmd},
+                "cwd": str(outside),
+            }
+            p_bad = subprocess.run(
+                [sys.executable, "-B", str(PRE_SCRIPT), "--global-scope", "--developer-root", str(self.td)],
+                input=json.dumps(bad_payload),
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertEqual(p_bad.returncode, 0)
+            self.assertEqual(json.loads(p_bad.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_21_disk_reclaim_requires_force_ask_confirmation(self):
+        for cmd in (
+            "eos-cockpit.sh disk-reclaim --confirm-group 1",
+            "bash expressiveos-cheetah/tools/eos-cockpit.sh disk-reclaim --confirm-group 2",
+            "python3 -B expressiveos-cheetah/tools/eos_cockpit_lib.py disk-reclaim --confirm-group 3",
+        ):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.eval_cmd(cmd, cwd=self.wt)[0], "force_ask")
+
 
 class TestPostEditAndGateRelay(unittest.TestCase):
     def setUp(self):

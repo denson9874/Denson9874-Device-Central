@@ -18,6 +18,7 @@ from zoneinfo import ZoneInfo
 
 DEFAULT_COCKPIT_ROOT = Path("/Users/densond/Developer/eos-cockpit")
 DEFAULT_CLAUDE_BIN = Path("/opt/homebrew/bin/claude")
+DEFAULT_AGY_BIN = Path("/Users/densond/.local/bin/agy")
 
 SECRET_FILE_RE = re.compile(
     r"(?:^|/)(?:keybox\.xml|custom\.pif\.prop|\.dev\.vars|\.env(?:\.[^/]+)?|"
@@ -89,6 +90,75 @@ def _now_et() -> str:
     return datetime.now(ZoneInfo("America/New_York")).strftime("%Y-%m-%d %H:%M:%S %Z")
 
 
+def detect_caller_harness(env: Optional[Dict[str, str]] = None) -> str:
+    e = env if env is not None else dict(os.environ)
+    explicit = str(e.get("EOS_CALLER_HARNESS") or "").strip().lower()
+    if explicit in ("claude", "antigravity"):
+        return explicit
+    if e.get("CLAUDECODE") or e.get("CLAUDE_CODE_ENTRYPOINT"):
+        return "claude"
+    return "antigravity"
+
+
+def build_default_reviewer_cmd(caller_harness: str) -> List[str]:
+    prompt = "Audit the ExpressiveOS git diff packet supplied on stdin and return the JSON verdict."
+    if caller_harness.strip().lower() == "claude":
+        full_prompt = f"{ADVERSARIAL_SYSTEM_PROMPT}\n\n{prompt}"
+        return [
+            str(DEFAULT_AGY_BIN),
+            "-p",
+            "--mode",
+            "plan",
+            "--disable-slash-commands",
+            "--output-format",
+            "json",
+            "--json-schema",
+            json.dumps(REVIEW_JSON_SCHEMA),
+            full_prompt,
+        ]
+    return [
+        str(DEFAULT_CLAUDE_BIN),
+        "-p",
+        "--no-session-persistence",
+        "--disable-slash-commands",
+        "--tools",
+        "",
+        "--output-format",
+        "json",
+        "--json-schema",
+        json.dumps(REVIEW_JSON_SCHEMA),
+        "--system-prompt",
+        ADVERSARIAL_SYSTEM_PROMPT,
+        prompt,
+    ]
+
+
+def resolve_default_base_ref(repo: Path) -> str:
+    sym = _git(repo, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
+    candidates: List[str] = []
+    if sym.returncode == 0 and sym.stdout.strip():
+        candidates.append(sym.stdout.strip())
+    for cand in ("origin/codex/pixel-parity", "origin/expressiveos-2.0", "origin/main", "main"):
+        if cand not in candidates:
+            candidates.append(cand)
+
+    best_ref = ""
+    best_ahead: Optional[int] = None
+    fallback_valid = ""
+    for cand in candidates:
+        if _git(repo, "rev-parse", "--verify", cand).returncode != 0:
+            continue
+        if not fallback_valid:
+            fallback_valid = cand
+        cnt_res = _git(repo, "rev-list", "--count", f"{cand}..HEAD")
+        if cnt_res.returncode == 0 and cnt_res.stdout.strip().isdigit():
+            ahead = int(cnt_res.stdout.strip())
+            if ahead >= 1 and (best_ahead is None or ahead < best_ahead):
+                best_ahead = ahead
+                best_ref = cand
+    return best_ref or fallback_valid or "HEAD~1"
+
+
 def _find_boot_safety_script(repo_path: Path, cockpit_root: Path) -> Optional[Path]:
     rel = Path(".agents/skills/expressive-os-platform-audit/scripts/check-boot-safety.py")
     candidates = [
@@ -105,12 +175,28 @@ def run_deterministic_gates(
     cockpit_root: Path = DEFAULT_COCKPIT_ROOT,
 ) -> GateResult:
     repo = repo_path.resolve()
-    diff_names = _git(repo, "diff", "--name-only", "--diff-filter=ACMR", f"{base_ref}...HEAD")
-    if diff_names.returncode != 0:
-        diff_names = _git(repo, "diff", "--name-only", "--diff-filter=ACMR", "HEAD~1..HEAD")
-    changed = [ln.strip() for ln in diff_names.stdout.splitlines() if ln.strip()]
-
     checks: List[Dict[str, object]] = []
+    if _git(repo, "rev-parse", "--verify", base_ref).returncode != 0:
+        checks.append(
+            {"name": "Base Ref & Commit Range", "passed": False, "detail": f"Base ref `{base_ref}` could not be resolved"}
+        )
+        return GateResult(passed=False, checks=checks, changed_files=[])
+
+    ahead_res = _git(repo, "rev-list", "--count", f"{base_ref}..HEAD")
+    ahead_cnt = int(ahead_res.stdout.strip()) if ahead_res.returncode == 0 and ahead_res.stdout.strip().isdigit() else 0
+    diff_names = _git(repo, "diff", "--name-only", "--diff-filter=ACMR", f"{base_ref}...HEAD")
+    changed = [ln.strip() for ln in diff_names.stdout.splitlines() if ln.strip()] if diff_names.returncode == 0 else []
+    full_diff_probe = _git(repo, "diff", f"{base_ref}...HEAD", timeout=45)
+    if ahead_cnt < 1 or diff_names.returncode != 0 or full_diff_probe.returncode != 0 or not full_diff_probe.stdout.strip():
+        checks.append(
+            {
+                "name": "Base Ref & Commit Range",
+                "passed": False,
+                "detail": f"Empty or uncomputable diff against `{base_ref}` (ahead={ahead_cnt})",
+            }
+        )
+        return GateResult(passed=False, checks=checks, changed_files=changed)
+
     all_ok = True
 
     # Secret path guard
@@ -313,15 +399,15 @@ def _write_scorecard_files(repo: Path, cockpit_root: Path, card: Scorecard) -> N
 
 def _is_dirty_ignoring_scratch(repo: Path) -> bool:
     st_res = _git(repo, "status", "--porcelain")
+    if st_res.returncode != 0:
+        return True
     for ln in st_res.stdout.splitlines():
         if not ln.strip():
             continue
-        path_part = ln[3:].strip().strip('"')
-        if " -> " in path_part:
-            path_part = path_part.split(" -> ", 1)[1].strip().strip('"')
-        norm = path_part.replace("\\", "/").removeprefix("./")
-        if norm in (".reference", ".superpowers") or norm.startswith((".reference/", ".superpowers/")):
-            continue
+        if ln.startswith("?? "):
+            norm = ln[3:].strip().strip('"').replace("\\", "/").removeprefix("./")
+            if norm in (".reference", ".superpowers") or norm.startswith((".reference/", ".superpowers/")):
+                continue
         return True
     return False
 
@@ -415,21 +501,7 @@ def run_review(
         _write_scorecard_files(repo, cockpit_root, card)
         return card
 
-    cmd = reviewer_cmd or [
-        str(DEFAULT_CLAUDE_BIN),
-        "-p",
-        "--no-session-persistence",
-        "--disable-slash-commands",
-        "--tools",
-        "",
-        "--output-format",
-        "json",
-        "--json-schema",
-        json.dumps(REVIEW_JSON_SCHEMA),
-        "--system-prompt",
-        ADVERSARIAL_SYSTEM_PROMPT,
-        "Audit the ExpressiveOS git diff packet supplied on stdin and return the JSON verdict.",
-    ]
+    cmd = reviewer_cmd or build_default_reviewer_cmd(caller_harness)
 
     try:
         proc = subprocess.run(
@@ -558,26 +630,20 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="ExpressiveOS Two-Model Adversarial Review & Scorecard Runner")
     parser.add_argument("--repo", default=os.getcwd(), help="Target git repository path (default: CWD)")
     parser.add_argument("--base", default="", help="Base git ref (default: auto-detect origin/main or origin/expressiveos-2.0)")
-    parser.add_argument("--caller-harness", default=os.environ.get("EOS_CALLER_HARNESS", "antigravity"))
+    parser.add_argument("--caller-harness", default="")
     parser.add_argument("--cockpit-root", default=str(DEFAULT_COCKPIT_ROOT))
     parser.add_argument("--timeout", type=int, default=180)
     parser.add_argument("--packet-only", action="store_true")
     ns = parser.parse_args(argv)
 
     repo = Path(ns.repo).resolve()
-    base_ref = ns.base
-    if not base_ref:
-        for cand in ("origin/main", "origin/expressiveos-2.0", "origin/codex/pixel-parity", "main"):
-            if _git(repo, "rev-parse", "--verify", cand).returncode == 0:
-                base_ref = cand
-                break
-        else:
-            base_ref = "HEAD~1"
+    caller_harness = ns.caller_harness.strip() or detect_caller_harness()
+    base_ref = ns.base or resolve_default_base_ref(repo)
 
     card = run_review(
         repo_path=repo,
         base_ref=base_ref,
-        caller_harness=ns.caller_harness,
+        caller_harness=caller_harness,
         timeout_sec=ns.timeout,
         packet_only=ns.packet_only,
         cockpit_root=Path(ns.cockpit_root).resolve(),
