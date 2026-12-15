@@ -482,7 +482,14 @@ def run_review(
         return card
 
     if proc.returncode != 0:
-        err_tail = (proc.stderr.strip() or proc.stdout.strip() or f"exit {proc.returncode}")[-400:]
+        raw_err = proc.stderr.strip() or proc.stdout.strip() or f"exit {proc.returncode}"
+        clean_err = raw_err[-400:]
+        try:
+            err_obj = json.loads(proc.stdout.strip())
+            if isinstance(err_obj, dict) and isinstance(err_obj.get("result"), str) and err_obj["result"].strip():
+                clean_err = err_obj["result"].strip()
+        except Exception:
+            pass
         card = Scorecard(
             repo=repo.name,
             branch=branch,
@@ -493,9 +500,9 @@ def run_review(
             caller_harness=caller_harness,
             reviewer_harness=reviewer_harness,
             verdict="NO-GO",
-            plain_summary="Second-model reviewer exited with an error.",
+            plain_summary="Second-model reviewer exited before completing code review (check blocker below).",
             blast_radius=", ".join(gate.changed_files) or repo.name,
-            blockers=[f"Second-model reviewer error: {err_tail}"],
+            blockers=[f"Second-model reviewer error: {clean_err}"],
             risks=[],
             checks=gate.checks,
             timestamp_et=_now_et(),

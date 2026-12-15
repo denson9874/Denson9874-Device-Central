@@ -141,6 +141,30 @@ class TestCockpitReview(unittest.TestCase):
         )
         self.assertEqual(card_packet.verdict, "PENDING_SECOND_MODEL")
 
+        # (d) Non-zero exit with Claude JSON error envelope -> extracts clean human-readable `result` string
+        auth_err_json = {
+            "type": "result",
+            "is_error": True,
+            "result": "Failed to authenticate: this login reached its time limit. Run `claude auth login` to sign in again.",
+        }
+        auth_fail_cmd = [
+            sys.executable,
+            "-c",
+            f"import json, sys; print(json.dumps({auth_err_json!r})); sys.exit(1)",
+        ]
+        card_auth = cr.run_review(
+            repo_path=repo,
+            base_ref="main",
+            caller_harness="antigravity",
+            reviewer_cmd=auth_fail_cmd,
+            timeout_sec=10,
+            cockpit_root=self.cockpit_root,
+        )
+        self.assertEqual(card_auth.verdict, "NO-GO")
+        self.assertEqual(len(card_auth.blockers), 1)
+        self.assertIn("claude auth login", card_auth.blockers[0])
+        self.assertNotIn('"is_error"', card_auth.blockers[0])
+
     def test_valid_second_model_go_writes_plain_english_scorecard_and_passes_hook_merge_check(self):
         repo = _make_feature_repo(self.td)
         (repo / "fix.sh").write_text("#!/usr/bin/env bash\nset -euo pipefail\necho ok\n", encoding="utf-8")
