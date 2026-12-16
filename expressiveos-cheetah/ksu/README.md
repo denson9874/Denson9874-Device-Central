@@ -17,9 +17,10 @@ the release notes). `EOS_KSU=none` ships the stock boot and no root.
     manager patches an LKM (`kernelsu.ko`) into `init_boot` on top of GKI root.
   - cheetah and husky (`android14-6.1`): `6.1.162-android14-2026-03`, the sublevel our gs-6.1 kernel
     builds, so the vendor modules from that build load into it. Booted on cheetah 2026-11-14.
-  - The Pixel 11s (`android16-6.12`): `6.12.92-android16-2026-09`, booted on kodiak 2026-11-14.
-    `6.12.96-android16-lts` boot-looped system_server on kodiak the same day: don't move to it
-    without a phone test.
+  - The Pixel 11s (`android16-6.12`): `6.12.81-android16-2026-06`, matching stock CP4A
+    `google_pcie_v2.ko` / `bcmdhd4390.ko` (`6.12.92` triggered `0xc016` WLAN PCIe watchdog resets on CP4A,
+    and `6.12.96-android16-lts` boot-looped `system_server` on kodiak: don't move off `6.12.81`
+    without a physical Pixel 11 Wi-Fi soak test).
 - **The boot image** (`tools/wild-boot.sh build`, run by `../tools/eos-make.sh` before the make). It
   takes the tree's own prebuilt boot (`BOARD_PREBUILT_BOOTIMAGE`: Google's GKI on a Pixel 11, the
   gs-6.1 build's on cheetah and husky), swaps its kernel for Wild's (compressed as the stock one is,

@@ -14,6 +14,8 @@ from pathlib import Path
 TESTS_DIR = Path(__file__).resolve().parent
 KIT_DIR = TESTS_DIR.parent.parent
 KSU_CONF = KIT_DIR / "ksu" / "ksu.conf"
+KSU_README = KIT_DIR / "ksu" / "README.md"
+FETCH_KSU_SH = KIT_DIR / "ksu" / "fetch-ksu.sh"
 PIN_CONF = KIT_DIR / "pins" / "wild-kernel.conf"
 REL_NOTES_20 = KIT_DIR / "release-notes" / "2.0.md"
 
@@ -100,6 +102,17 @@ class TestWildKernelPins(unittest.TestCase):
                 rf"(?m)^@{p11}\s+.*6\.12\.81",
                 f"release-notes/2.0.md missing @{p11} 6.12.81 bullet",
             )
+
+    def test_ksu_readme_and_fetch_script_match_6_12_81_and_curl_timeouts(self) -> None:
+        readme = KSU_README.read_text(encoding="utf-8")
+        self.assertRegex(
+            readme,
+            r"The Pixel 11s \(`android16-6\.12`\): `6\.12\.81-android16-2026-06`",
+            "ksu/README.md must list 6.12.81-android16-2026-06 as the active Pixel 11 pin",
+        )
+        fetch_sh = FETCH_KSU_SH.read_text(encoding="utf-8")
+        self.assertIn("--connect-timeout", fetch_sh)
+        self.assertIn("--max-time", fetch_sh)
 
 
 if __name__ == "__main__":

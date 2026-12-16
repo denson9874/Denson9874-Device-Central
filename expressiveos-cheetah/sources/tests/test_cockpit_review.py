@@ -289,6 +289,11 @@ class TestCockpitReview(unittest.TestCase):
         self.assertTrue(card.dirty)
         self.assertEqual(card.verdict, "NO-GO")
 
+    def test_adversarial_prompt_aligns_with_frozen_integrity_policy(self):
+        self.assertNotIn("does NOT support", cr.ADVERSARIAL_SYSTEM_PROMPT)
+        self.assertIn("FROZEN AS-IS", cr.ADVERSARIAL_SYSTEM_PROMPT)
+        self.assertIn("NEW addition or tuning", cr.ADVERSARIAL_SYSTEM_PROMPT)
+
 
 if __name__ == "__main__":
     unittest.main()
