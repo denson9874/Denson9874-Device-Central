@@ -13,7 +13,7 @@ GEMINI.md's honesty rules apply to Claude too.
   automation, big rewrites or multi-agent runs: they spend his quota.
 - His go, in his own words, is needed for each of: flash, release (pack --upload), OTA
   upload, feed merge, server deletes, and any post on XDA or Telegram. A relayed OK is not his go.
-- **No Play Integrity / RKP Exploit Support (Daryl, Matt, and Loïc Aligned):** No root and no KernelSU in the ROM. Don't offer re-roots. Methods of passing Play Integrity, Tricky Store Keystore hooks, PIF spoofing, or RKP exploits are **not supported** in ExpressiveOS. Never source keyboxes, tune spoofing, or claim Wallet, Play Integrity, or attestation in notes. Engineering focus is 100% on stability, clean code, and 0 crashes on delivery.
+- **Existing Integrity / Spoofing / Root Features Frozen As-Is (Daryl, Matt, and Loïc Aligned):** Keep existing built-in Tricky Store, Play Integrity Fix, spoofing UI, and WildKernels BakaSU + Stock boot choice (`EOS_KSU=wild`) in place **as-is** (never remove features users rely on), and spend **zero engineering effort** chasing Play Integrity verdicts, tuning attestation/PIF/RKP bypasses, or sourcing keyboxes. Never claim Wallet, Play Integrity, or attestation in release notes. Engineering focus is 100% on stability, clean code, and 0 crashes on delivery.
 - Never suggest turning off his work VPN. Never type the phone's PIN: ask him to unlock.
 
 ## Repository & GitHub organization map (ExpressiveOS 2.0)

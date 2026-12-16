@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+"""Unit tests for WildKernels BakaSU KMI pins and release-notes parity.
+
+Enforces exact parity between expressiveos-cheetah/ksu/ksu.conf and
+expressiveos-cheetah/pins/wild-kernel.conf, plus CP4A module-ABI alignment:
+  - android14-6.1 (cheetah/husky): 6.1.162-android14-2026-03-BakaSU-AnyKernel3.zip
+  - android16-6.12 (Pixel 11s):    6.12.81-android16-2026-06-BakaSU-AnyKernel3.zip
+"""
+
+import re
+import unittest
+from pathlib import Path
+
+TESTS_DIR = Path(__file__).resolve().parent
+KIT_DIR = TESTS_DIR.parent.parent
+KSU_CONF = KIT_DIR / "ksu" / "ksu.conf"
+PIN_CONF = KIT_DIR / "pins" / "wild-kernel.conf"
+REL_NOTES_20 = KIT_DIR / "release-notes" / "2.0.md"
+
+SHARED_KEYS = (
+    "version",
+    "release_url",
+    "src_url",
+    "bakasu_version_code",
+    "zip_android14-6.1",
+    "zip_android14-6.1_sha256",
+    "uname_android14-6.1",
+    "zip_android16-6.12",
+    "zip_android16-6.12_sha256",
+    "uname_android16-6.12",
+)
+
+
+def parse_kv(path: Path) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if "=" not in line:
+            raise AssertionError(f"malformed non-comment line in {path}: {raw!r}")
+        k, v = line.split("=", 1)
+        out[k.strip()] = v.strip()
+    return out
+
+
+class TestWildKernelPins(unittest.TestCase):
+    def test_ksu_conf_and_wild_kernel_conf_stay_in_exact_sync(self) -> None:
+        ksu = parse_kv(KSU_CONF)
+        pin = parse_kv(PIN_CONF)
+        for key in SHARED_KEYS:
+            self.assertIn(key, ksu, f"missing {key} in {KSU_CONF}")
+            self.assertIn(key, pin, f"missing {key} in {PIN_CONF}")
+            self.assertEqual(
+                ksu[key],
+                pin[key],
+                f"{key} mismatch between ksu.conf ({ksu[key]!r}) and wild-kernel.conf ({pin[key]!r})",
+            )
+
+    def test_cp4a_module_abi_matched_kmi_pins(self) -> None:
+        ksu = parse_kv(KSU_CONF)
+        self.assertEqual(ksu["version"], "r23")
+        self.assertEqual(ksu["bakasu_version_code"], "35262")
+
+        # Tensor G2/G3 (cheetah/husky): 6.1.162 matches stock CP4A aoc_alsa_dev_util.ko jiffies ABI
+        self.assertEqual(
+            ksu["zip_android14-6.1"],
+            "6.1.162-android14-2026-03-BakaSU-AnyKernel3.zip",
+        )
+        self.assertEqual(
+            ksu["zip_android14-6.1_sha256"],
+            "1487c313ee5ae451f97eff0b832340193279377e4539ce686cf7713e455672b3",
+        )
+        self.assertEqual(ksu["uname_android14-6.1"], "6.1.162-android14-Wild")
+
+        # Tensor G6 (kodiak/grizzly/cubs/yogi): 6.12.81 matches stock CP4A google_pcie_v2.ko & bcmdhd4390.ko
+        self.assertEqual(
+            ksu["zip_android16-6.12"],
+            "6.12.81-android16-2026-06-BakaSU-AnyKernel3.zip",
+        )
+        self.assertEqual(
+            ksu["zip_android16-6.12_sha256"],
+            "9f7538796d0a83b19532ea8b39fb7a5bce4d3ac71ef333d8de1e0a657de1cd2c",
+        )
+        self.assertEqual(ksu["uname_android16-6.12"], "6.12.81-android16-Wild")
+
+        for k in ("zip_android14-6.1_sha256", "zip_android16-6.12_sha256"):
+            self.assertRegex(ksu[k], r"^[0-9a-f]{64}$")
+
+    def test_release_notes_match_pinned_kernel_versions(self) -> None:
+        notes = REL_NOTES_20.read_text(encoding="utf-8")
+        self.assertNotIn(
+            "6.12.92",
+            notes,
+            "release-notes/2.0.md still advertises 6.12.92 instead of CP4A-matched 6.12.81",
+        )
+        for p11 in ("kodiak", "grizzly", "cubs", "yogi"):
+            self.assertRegex(
+                notes,
+                rf"(?m)^@{p11}\s+.*6\.12\.81",
+                f"release-notes/2.0.md missing @{p11} 6.12.81 bullet",
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()
