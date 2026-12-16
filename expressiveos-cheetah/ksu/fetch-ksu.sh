@@ -19,7 +19,7 @@ for kmi in android14-6.1 android16-6.12; do
     f=$(get "zip_$kmi"); sha=$(get "zip_${kmi}_sha256"); u=$(get "uname_$kmi")
     [[ -n "$f" && "$f" != */* && "$sha" =~ ^[0-9a-f]{64}$ && -n "$u" ]] || { echo "ksu.conf: zip_$kmi, its sha256 or uname_$kmi is missing" >&2; exit 1; }
     if [[ ! -s "$dir/$f" ]]; then
-        curl -fL --retry 3 -o "$dir/$f.part" "$(get release_url)/$f"
+        curl -fL --connect-timeout 30 --max-time 600 --retry 3 -o "$dir/$f.part" "$(get release_url)/$f"
         mv "$dir/$f.part" "$dir/$f"
     fi
     have=$(sha256sum "$dir/$f" | cut -d' ' -f1)

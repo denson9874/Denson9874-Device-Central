@@ -55,6 +55,7 @@ jobs:
       - name: Kit & Flasher Python unit tests
         run: |
           perl -e 'alarm 60; exec @ARGV' -- python3 -B expressiveos-cheetah/sources/tests/test_update_aosp.py -v
+          perl -e 'alarm 60; exec @ARGV' -- python3 -B expressiveos-cheetah/sources/tests/test_wild_kernel_pins.py -v
           perl -e 'alarm 60; exec @ARGV' -- python3 -B expressiveos-cheetah/sources/tests/test_eos_integrity.py -v
           perl -e 'alarm 60; exec @ARGV' -- python3 -B expressiveos-cheetah/sources/tests/test_eos_org_organize.py -v
           perl -e 'alarm 60; exec @ARGV' -- python3 -B expressiveos-cheetah/tools/tests/test_brand_check.py -v

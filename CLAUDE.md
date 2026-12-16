@@ -6,13 +6,14 @@ GEMINI.md's honesty rules apply to Claude too.
 
 ## Daryl's standing rules
 
-- Open Draft PRs (`--draft`) on topic branches (never commit directly on `main` or `expressiveos-2.0`). Before merging a component PR (`gh pr merge`), run `expressiveos-cheetah/tools/cockpit-review.sh` to produce a commit-SHA-matched opposite-model `VERDICT: GO` Plain-English Scorecard (`.reference/reports/latest-scorecard.json` + `.md`). `expressiveos_ota` live feed merges always require Daryl's explicit go.
+- Open Draft PRs (`--draft`) on topic branches (never commit directly on `main` or `expressiveos-2.0`). Before merging a component PR (`gh pr merge --match-head-commit <SHA>`), run `expressiveos-cheetah/tools/cockpit-review.sh` to produce a commit-SHA-matched opposite-model `VERDICT: GO` Plain-English Scorecard (`.reference/reports/latest-scorecard.json` + `.md`). `expressiveos_ota` live feed merges always require Daryl's explicit go.
+- Daryl accesses Claude (`claude-opus-5-5-high`, `claude-sonnet-5-5-high`) and Gemini (`gemini-4-carbon-high`, `gemini-4-neon-xhigh`) through `/Users/densond/.local/bin/agy --model <id>` and `/Applications/Antigravity IDE.app` under Google AI Ultra — never assume a separate paid `/opt/homebrew/bin/claude` login. When invoking `agy` non-interactively, pass `-p="<prompt>"` with `=`.
 - Every time and ETA in US Eastern. Post a short progress line during any wait over an hour.
 - Do the smallest thing that meets the ask with the tools that exist. Ask before new
   automation, big rewrites or multi-agent runs: they spend his quota.
 - His go, in his own words, is needed for each of: flash, release (pack --upload), OTA
   upload, feed merge, server deletes, and any post on XDA or Telegram. A relayed OK is not his go.
-- **No Play Integrity / RKP Exploit Support (Daryl, Matt, and Loïc Aligned):** No root and no KernelSU in the ROM. Don't offer re-roots. Methods of passing Play Integrity, Tricky Store Keystore hooks, PIF spoofing, or RKP exploits are **not supported** in ExpressiveOS. Never source keyboxes, tune spoofing, or claim Wallet, Play Integrity, or attestation in notes. Engineering focus is 100% on stability, clean code, and 0 crashes on delivery.
+- **Existing Integrity / Spoofing / Root Features Frozen As-Is (Daryl, Matt, and Loïc Aligned):** Keep existing built-in Tricky Store, Play Integrity Fix, spoofing UI, and WildKernels BakaSU + Stock boot choice (`EOS_KSU=wild`) in place **as-is** (never remove features users rely on), and spend **zero engineering effort** chasing Play Integrity verdicts, tuning attestation/PIF/RKP bypasses, or sourcing keyboxes. Never claim Wallet, Play Integrity, or attestation in release notes. Engineering focus is 100% on stability, clean code, and 0 crashes on delivery.
 - Never suggest turning off his work VPN. Never type the phone's PIN: ask him to unlock.
 
 ## Repository & GitHub organization map (ExpressiveOS 2.0)
