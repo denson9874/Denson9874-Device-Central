@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ReleasesError, fetchReleases, fileUrl, parseManifest, rnum } from "../src/releases.ts";
+import { ReleasesError, fetchReleases, fetchVanillaReleases, fileUrl, isVanilla, parseManifest, releaseTitle, rnum } from "../src/releases.ts";
 
 const sha = (c: string) => c.repeat(64);
 function release(name: string, over: Record<string, unknown> = {}) {
@@ -45,6 +45,24 @@ describe("release manifest", () => {
 		const { releases, skipped } = parseManifest({ schema: 1, device: "cheetah", updated: "2026-10-30T12:00:00Z", releases: [old] }, "cheetah");
 		expect(skipped).toEqual([]);
 		expect(releases[0].bootStock).toBeNull();
+	});
+
+	it("keeps the editions' lists apart: no Vanilla build in the main one, nothing else in Vanilla's", () => {
+		const google = "ExpressiveOS-17.0-20261216-cheetah-2.0-Official";
+		const vanilla = "ExpressiveOS-17.0-20261217-cheetah-2.0-Vanilla-Official";
+		const m = {
+			schema: 1,
+			device: "cheetah",
+			releases: [google, vanilla, `${vanilla}-r2`, "ExpressiveOS-17.0-20261217-cheetah-Vanilla-2.0-Official", "ExpressiveOS-17.0-20261217-cheetah-2.0-Other-Official"].map((n) =>
+				release(n, { version: "2.0" }),
+			),
+		};
+		const named = (v: boolean) => parseManifest(m, "cheetah", v).releases.map((r) => [r.name, isVanilla(r), releaseTitle(r)]);
+		expect(named(false)).toEqual([[google, false, "ExpressiveOS 2.0"]]);
+		expect(named(true)).toEqual([
+			[`${vanilla}-r2`, true, "ExpressiveOS 2.0 Vanilla"],
+			[vanilla, true, "ExpressiveOS 2.0 Vanilla"],
+		]);
 	});
 
 	it("refuses a manifest for another phone or format", () => {
@@ -125,6 +143,40 @@ describe("release file URLs", () => {
 	it("serves 1.x fallback releases from /dl/<device>/ without the v2/ prefix", () => {
 		expect(fileUrl("yogi", { channel: "release", legacyV1: true }, zip)).toBe(`/dl/yogi/${zip}`);
 		expect(fileUrl("yogi", { channel: "testers", legacyV1: true }, zip)).toBe(`/dl/yogi/testers/${zip}`);
+	});
+});
+
+describe("fetchVanillaReleases", () => {
+	afterEach(() => vi.unstubAllGlobals());
+	const vanilla = "ExpressiveOS-17.0-20261217-cheetah-2.0-Vanilla-Official";
+
+	it("reads the Vanilla list, and serves its files from vanilla/", async () => {
+		const asked: string[] = [];
+		vi.stubGlobal("fetch", async (url: string) => {
+			asked.push(url);
+			return Response.json({ schema: 1, device: "cheetah", releases: [release(vanilla), release(`${vanilla}-r2`, { channel: "testers" }), release("ExpressiveOS-17.0-20261216-cheetah-2.0-Official")] });
+		});
+		const got = await fetchVanillaReleases("cheetah");
+		expect(asked).toEqual(["/api/releases/vanilla/cheetah"]);
+		expect(got.map((r) => r.name)).toEqual([vanilla]);
+		expect(fileUrl("cheetah", got[0], got[0].zip.file)).toBe(`/dl/vanilla/cheetah/${vanilla}-fastboot.zip`);
+	});
+
+	it("is empty, never an error, when the list is missing, broken or out of reach", async () => {
+		vi.spyOn(console, "warn").mockImplementation(() => {});
+		for (const answer of [
+			async () => new Response(null, { status: 404 }),
+			async () => new Response(null, { status: 502 }),
+			async () => new Response("<html>"),
+			async () => Response.json({ schema: 1, device: "husky", releases: [] }),
+			async () => {
+				throw new TypeError("network");
+			},
+		]) {
+			vi.stubGlobal("fetch", answer);
+			expect(await fetchVanillaReleases("cheetah")).toEqual([]);
+		}
+		vi.restoreAllMocks();
 	});
 });
 

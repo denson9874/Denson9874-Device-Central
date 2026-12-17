@@ -14,7 +14,7 @@ import { FASTBOOT_FILTER, USB_DRIVER_URL, UsbError, UsbTransport, hostOs, isFast
 import { type FlashSuperStep, PlanError, type Step, buildPlan, describe } from "../flash/plan.ts";
 import { type PhoneReport, type Problem, canUnlock, checkBeforeInstall, inspectPhone, plausibleProduct, reportProblems, unlockBootloader } from "../flash/preflight.ts";
 import { type ImageSource, InstallError, runPlan, stepWeights, superImageFor } from "../flash/runner.ts";
-import { BAKASU_NIGHTLY_URL, BAKASU_RELEASE_URL, type Release, ReleasesError, fetchReleases, fileUrl, formatBytes } from "../releases.ts";
+import { BAKASU_NIGHTLY_URL, BAKASU_RELEASE_URL, type Release, ReleasesError, fetchReleases, fetchVanillaReleases, fileUrl, formatBytes, isVanilla, releaseTitle } from "../releases.ts";
 import { type LetGo, StoreError, downloadRelease, fetchVerified, hashFile, listStored, openStored, partialSize, removeStored, storageSupported, storeName, storedFile } from "../store/store.ts";
 import { ZipError, ZipReader } from "../zip/zip.ts";
 import { BloomStage, bloomMark } from "./bloom.ts";
@@ -941,34 +941,64 @@ export class App {
 			);
 			return out;
 		}
-		const list = this.releases!.filter((r) => r.channel === "release" || this.testers);
-		if (!list.length) {
+		const builds = this.releases!.filter((r) => r.channel === "release" || this.testers);
+		if (!builds.length) {
 			out.push(notice("info", null, "There are no ExpressiveOS builds for this phone yet."));
 			return out;
 		}
-		if (!this.release || !list.includes(this.release)) this.pickRelease(list[0]);
+		// The newest build with Google apps unless the user picks Vanilla
+		if (!this.release || !builds.includes(this.release)) this.pickRelease(builds.find((r) => !isVanilla(r)) ?? builds[0]);
 		const rel = this.release!;
-		const newest = list.find((r) => r.channel === "release");
-		out.push(
-			h(
-				"div",
-				{ class: "choices", role: "radiogroup", "aria-label": "Builds" },
-				...list.map((r) =>
-					this.choice("release", `${r.channel}/${r.name}`, r === rel, () => this.pickRelease(r), [
-						h(
-							"span",
-							{ class: "choice-title" },
-							`ExpressiveOS ${r.version}`,
-							r === newest ? h("span", { class: "badge" }, "Latest") : null,
-							r.channel === "testers" ? h("span", { class: "badge badge-testers" }, "Testers") : null,
-							r.root ? h("span", { class: "badge badge-root" }, "BakaSU") : null,
-						),
-						h("span", { class: "choice-aside" }, formatBytes(r.zip.size)),
-						h("span", { class: "choice-meta" }, `Android ${androidVersion(r.android)} · built ${longDate(r.date)} · ${r.type}`),
-					]),
+		const vanilla = isVanilla(rel);
+		const list = builds.filter((r) => isVanilla(r) === vanilla);
+		const otherEdition = builds.find((r) => isVanilla(r) !== vanilla);
+		// For Keep my data: the editions have different keys. Not said where there's only the one
+		const sameEdition = vanilla ? " Vanilla" : otherEdition ? " with Google apps" : "";
+		if (otherEdition) {
+			const pick = (v: boolean) => () => {
+				if (v !== vanilla) this.pickRelease(otherEdition);
+			};
+			out.push(
+				h(
+					"fieldset",
+					null,
+					h("legend", null, "Edition"),
+					h(
+						"div",
+						{ class: "choices" },
+						this.choice("edition", "google", !vanilla, pick(false), [
+							h("span", { class: "choice-title" }, "With Google apps"),
+							h("span", { class: "choice-meta" }, "Comes with the Play Store and Google Play services."),
+						]),
+						this.choice("edition", "vanilla", vanilla, pick(true), [
+							h("span", { class: "choice-title" }, "Vanilla"),
+							h("span", { class: "choice-meta" }, "No Google apps or services. Apps that need them won't work unless you install microG yourself, and some won't even then."),
+						]),
+					),
 				),
+			);
+		}
+		const newest = list.find((r) => r.channel === "release");
+		const listed = h(
+			"div",
+			{ class: "choices", role: "radiogroup", "aria-label": "Builds" },
+			...list.map((r) =>
+				this.choice("release", `${r.channel}/${r.name}`, r === rel, () => this.pickRelease(r), [
+					h(
+						"span",
+						{ class: "choice-title" },
+						releaseTitle(r),
+						r === newest ? h("span", { class: "badge" }, "Latest") : null,
+						r.channel === "testers" ? h("span", { class: "badge badge-testers" }, "Testers") : null,
+						r.root ? h("span", { class: "badge badge-root" }, "BakaSU") : null,
+					),
+					h("span", { class: "choice-aside" }, formatBytes(r.zip.size)),
+					h("span", { class: "choice-meta" }, `Android ${androidVersion(r.android)} · built ${longDate(r.date)} · ${r.type}`),
+				]),
 			),
 		);
+		// Under the editions, the builds need a heading of their own
+		out.push(otherEdition ? h("fieldset", null, h("legend", null, "Build"), listed) : listed);
 		if (rel.bootStock) {
 			out.push(
 				h(
@@ -1010,7 +1040,7 @@ export class App {
 					]),
 					this.choice("wipe", "keep", !this.wipe, () => (this.wipe = false), [
 						h("span", { class: "choice-title" }, "Keep my data"),
-						h("span", { class: "choice-meta" }, "Only for updating a phone that already runs ExpressiveOS. Coming from anything else, the phone won't start until it's wiped."),
+						h("span", { class: "choice-meta" }, `Only for updating a phone that already runs ExpressiveOS${sameEdition}. Coming from anything else${sameEdition && ", the other edition included"}, the phone won't start until it's wiped.`),
 					]),
 				),
 			),
@@ -1056,7 +1086,13 @@ export class App {
 	private async loadReleases() {
 		const dev = this.device!;
 		try {
-			const r = await fetchReleases(dev.codename);
+			const vanilla = fetchVanillaReleases(dev.codename);
+			const r = await fetchReleases(dev.codename).catch(async (e) => {
+				// A phone with only Vanilla builds so far
+				if (e instanceof ReleasesError && e.kind === "none" && (await vanilla).length) return [] as Release[];
+				throw e;
+			});
+			r.push(...(await vanilla));
 			if (this.device !== dev) return;
 			this.releases = r;
 			if (r.length && !r.some((x) => x.bootStock)) this.root = false;
@@ -2101,7 +2137,7 @@ export class App {
 				"dl",
 				{ class: "facts" },
 				h("dt", null, "Build"),
-				h("dd", null, `ExpressiveOS ${rel.version} · Android ${androidVersion(rel.android)} · ${longDate(rel.date)}`),
+				h("dd", null, `${releaseTitle(rel)} · Android ${androidVersion(rel.android)} · ${longDate(rel.date)}`),
 				h("dt", null, "Root"),
 				h("dd", null, rel.bootStock ? (this.root ? "BakaSU" : "Stock (no root)") : "No root"),
 				h("dt", null, "Install"),

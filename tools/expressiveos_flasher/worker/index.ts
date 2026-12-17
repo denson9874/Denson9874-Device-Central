@@ -6,10 +6,13 @@
 //                                            or stock boot (or its .sha256), with single byte ranges
 //   GET /dl/[v2/]<device>/testers/<file>     the same from expressiveos/[v2/]<device>/flasher/testers/, the
 //                                            testers channel's own folder (its names can repeat a release's)
+//   GET /api/releases/vanilla/<device>       the Vanilla builds' manifest, from VANILLA_ORIGIN
+//   GET /dl/vanilla/<device>/<file>          a Vanilla release's fastboot zip or stock boot, streamed from there.
+//                                            The page checks it against the manifest's SHA-256 as any other
 // Release files are named by flasher_publish.py and never rewritten, so they're cached for good.
 
 import { env } from "cloudflare:workers";
-import { DEVICES, parseRange, releaseFileRe } from "./http.ts";
+import { DEVICES, VANILLA_ORIGIN, parseRange, releaseFileRe, vanillaFilePath } from "./http.ts";
 
 const SECURITY_HEADERS: Record<string, string> = {
 	"X-Content-Type-Options": "nosniff",
@@ -64,6 +67,43 @@ async function file(request: Request, device: string, v2: boolean, testers: bool
 	return new Response(obj.body, { status, headers: { ...SECURITY_HEADERS, ...headers } });
 }
 
+/** VANILLA_ORIGIN's answer, or null when it can't be reached. It never redirects, so a redirect isn't followed. */
+async function vanilla(path: string, init: RequestInit = {}): Promise<Response | null> {
+	try {
+		return await fetch(VANILLA_ORIGIN + path, { redirect: "manual", ...init });
+	} catch {
+		return null;
+	}
+}
+
+async function vanillaManifest(device: string): Promise<Response> {
+	const res = await vanilla(`/${device}/flasher.json`, { signal: AbortSignal.timeout(10_000) });
+	if (res?.status === 404) return json(404, { error: "no-releases", device });
+	if (res?.status !== 200) return json(502, { error: "unreachable", device });
+	return reply(200, await res.text(), { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "public, max-age=60" });
+}
+
+async function vanillaFile(request: Request, path: string, name: string): Promise<Response> {
+	const ask = new Headers();
+	for (const k of ["Range", "If-Range"]) {
+		const v = request.headers.get(k);
+		if (v) ask.set(k, v);
+	}
+	const res = await vanilla(path, { method: request.method, headers: ask });
+	if (res?.status === 404) return reply(404, "Not Found", { "Content-Type": "text/plain; charset=utf-8" });
+	if (!res || ![200, 206, 416].includes(res.status)) return reply(502, "Bad Gateway", { "Content-Type": "text/plain; charset=utf-8" });
+	const headers: Record<string, string> = {
+		"Content-Type": name.endsWith(".zip") ? "application/zip" : "application/octet-stream",
+		"Content-Disposition": `attachment; filename="${name}"`,
+		"Accept-Ranges": "bytes",
+	};
+	for (const k of ["Content-Length", "Content-Range", "ETag", "Last-Modified"]) {
+		const v = res.headers.get(k);
+		if (v) headers[k] = v;
+	}
+	return new Response(res.status === 416 || request.method === "HEAD" ? null : res.body, { status: res.status, headers: { ...SECURITY_HEADERS, "Cache-Control": "no-store", ...headers } });
+}
+
 export default {
 	async fetch(request) {
 		const url = new URL(request.url);
@@ -75,6 +115,13 @@ export default {
 			const [, v2, device] = api;
 			if (!(DEVICES as readonly string[]).includes(device)) return json(404, { error: "unknown-device" });
 			return manifest(device, !!v2);
+		}
+		const vApi = /^\/api\/releases\/vanilla\/([a-z]+)$/.exec(url.pathname);
+		if (vApi) return (DEVICES as readonly string[]).includes(vApi[1]) ? vanillaManifest(vApi[1]) : json(404, { error: "unknown-device" });
+		const vDl = /^\/dl\/vanilla\/([a-z]+)\/([^/]+)$/.exec(url.pathname);
+		if (vDl) {
+			const path = (DEVICES as readonly string[]).includes(vDl[1]) ? vanillaFilePath(vDl[1], vDl[2]) : null;
+			return path ? vanillaFile(request, path, vDl[2]) : reply(404, "Not Found", { "Content-Type": "text/plain; charset=utf-8" });
 		}
 		const dl = /^\/dl\/(v2\/)?([a-z]+)\/(testers\/)?([^/]+)$/.exec(url.pathname);
 		if (dl) {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseRange, releaseFileRe } from "../worker/http.ts";
+import { parseRange, releaseFileRe, vanillaFilePath } from "../worker/http.ts";
 
 describe("Worker range requests", () => {
 	it("reads single byte ranges", () => {
@@ -46,5 +46,16 @@ describe("Worker file names", () => {
 			"ExpressiveOS-16.0-20261029-cheetah-1.0-Unofficial-fastboot.zip/../x",
 		])
 			expect(re.test(n)).toBe(false);
+	});
+});
+
+describe("Vanilla file paths", () => {
+	it("names a Vanilla release's zip and stock boot in the release's folder, and nothing else", () => {
+		const v = "ExpressiveOS-17.0-20261217-grizzly-2.0-Vanilla-Official";
+		expect(vanillaFilePath("grizzly", `${v}-fastboot.zip`)).toBe(`/grizzly/${v}/${v}-fastboot.zip`);
+		expect(vanillaFilePath("grizzly", `${v}-r2-boot-stock.img`)).toBe(`/grizzly/${v}-r2/${v}-r2-boot-stock.img`);
+		for (const n of [`${v}-ota.zip`, `${v}-fastboot.zip.sha256`, `../${v}-fastboot.zip`, "ExpressiveOS-17.0-20261217-grizzly-2.0-Official-fastboot.zip", "ExpressiveOS-17.0-20261217-husky-2.0-Vanilla-Official-fastboot.zip"])
+			expect(vanillaFilePath("grizzly", n)).toBeNull();
+		expect(releaseFileRe("grizzly").test(`${v}-fastboot.zip`)).toBe(false);
 	});
 });

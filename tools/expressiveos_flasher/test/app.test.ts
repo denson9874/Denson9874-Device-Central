@@ -102,9 +102,12 @@ beforeEach(() => {
 	for (const [k, v] of Object.entries(dom.globals)) vi.stubGlobal(k, v);
 	vi.stubGlobal("navigator", { usb: fakeNavigatorUsb(), userAgent: "Mozilla/5.0 (X11; Linux x86_64) Chrome/141.0", storage: {} });
 	vi.stubGlobal("fetch", async (url: string) => {
-		const m = /^\/api\/releases\/v2\/(\w+)$/.exec(url);
+		const m = /^\/api\/releases\/(v2|vanilla)\/(\w+)$/.exec(url);
 		if (!m) return new Response(null, { status: 404 });
-		return Response.json({ schema: 1, device: m[1], updated: "2026-10-30T12:00:00Z", releases: world.releases });
+		const releases = world.releases.filter((r) => r.name.includes("-Vanilla-") === (m[1] === "vanilla"));
+		// The main list is there even when it's empty; Vanilla's only for a phone that has one
+		if (m[1] === "vanilla" && !releases.length) return new Response(null, { status: 404 });
+		return Response.json({ schema: 1, device: m[2], updated: "2026-10-30T12:00:00Z", releases });
 	});
 	page = dom.page;
 	world.device = null;
@@ -604,6 +607,52 @@ describe("Install on another phone", () => {
 		await press("Continue");
 		expect(text()).toContain("Clean: erases everything on the phone");
 		expect(page.panel.querySelector('input[type="checkbox"]')).not.toBeNull();
+	});
+});
+
+describe("Editions", () => {
+	const info = "require board=cheetah\n";
+
+	it("asks for the edition when there are both, with Google apps first, and installs the Vanilla build picked", async () => {
+		const google = build("cheetah", "2.0", "2026-12-16", info, { stock: true, seed: 90 });
+		const vanilla = build("cheetah", "2.0-Vanilla", "2026-12-17", info, { stock: true, seed: 100 });
+		vanilla.release.version = "2.0";
+		publish([vanilla, google]);
+		phone();
+		const app = (await start("Pixel 7 Pro", "cheetah")) as unknown as { release: Release };
+		expect(app.release.name).toBe(google.release.name);
+		expect(page.panel.querySelectorAll("legend").map((l) => l.textContent)).toEqual(["Edition", "Build", "Root", "Install type"]);
+		expect(text()).not.toContain("ExpressiveOS 2.0 Vanilla");
+		expect(text()).toContain("already runs ExpressiveOS with Google apps. Coming from anything else, the other edition included,");
+		choose("edition", "vanilla");
+		expect(app.release.name).toBe(vanilla.release.name);
+		expect(text()).toContain("ExpressiveOS 2.0 Vanilla");
+		expect(text()).toContain("already runs ExpressiveOS Vanilla.");
+		choose("edition", "google");
+		expect(app.release.name).toBe(google.release.name);
+		choose("edition", "vanilla");
+		await toConnected();
+		await press("Continue");
+		expect(text()).toContain("ExpressiveOS 2.0 Vanilla");
+		await install();
+		expect(text()).toContain("ExpressiveOS is installed");
+	});
+
+	it("offers a phone's Vanilla builds when it has no others", async () => {
+		const only = build("cheetah", "2.0-Vanilla", "2026-12-17", info, { stock: true, seed: 120 });
+		only.release.version = "2.0";
+		publish([only]);
+		await start("Pixel 7 Pro", "cheetah");
+		expect(text()).toContain("ExpressiveOS 2.0 Vanilla");
+		expect(text()).not.toContain("Edition");
+		expect(text()).toContain("already runs ExpressiveOS Vanilla.");
+	});
+
+	it("doesn't ask with one edition", async () => {
+		publish([build("cheetah", "1.0", "2026-10-30", info, { stock: true, seed: 110 })]);
+		await start("Pixel 7 Pro", "cheetah");
+		expect(text()).not.toContain("Edition");
+		expect(text()).toContain("Only for updating a phone that already runs ExpressiveOS. Coming from anything else, the phone");
 	});
 });
 

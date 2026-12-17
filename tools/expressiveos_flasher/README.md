@@ -23,6 +23,8 @@ lives at `https://expressiveos-flash.daryldenson-apps.workers.dev`.
 |---|---|
 | `/` | The page (Vite's build of `index.html` and `src/`, served as static assets) |
 | `/api/releases/v2/<device>` | R2 `expressiveos/v2/<device>/flasher.json`, the device's EOS 2.0 build list (`/api/releases/<device>` keeps 1.x live) |
+| `/api/releases/vanilla/<device>` | `<device>/flasher.json` on the Vanilla maintainer's server (`VANILLA_ORIGIN` in `worker/http.ts`): the same format, Vanilla releases only |
+| `/dl/vanilla/<device>/<file>` | A Vanilla release's zip or stock boot, streamed from `<device>/<release>/<file>` there, with byte ranges |
 | `/dl/v2/<device>/<file>` | R2 `expressiveos/v2/<device>/flasher/<file>`, a release's file, with byte ranges so downloads resume (`/dl/<device>/<file>` keeps 1.x live) |
 | `/dl/v2/<device>/testers/<file>` | R2 `expressiveos/v2/<device>/flasher/testers/<file>`, a testers build's file, the same way |
 
@@ -43,7 +45,7 @@ The six steps:
    "Before you start" says it too, and when the list is closed with no phone chosen, an info notice gives the same
    steps in their place. When an adb server on the computer holds the phone, the page says to close Android Studio and
    scrcpy and run `adb kill-server`.
-2. **Build.** The release, root (BakaSU or stock, when the build has a stock `boot`: the zip's `boot` has Wild Kernels' kernel; the BakaSU app's release and nightly links are on the Done step), and a clean install
+2. **Build.** The edition when the phone has both (with Google apps, or Vanilla), the release, root (BakaSU or stock, when the build has a stock `boot`: the zip's `boot` has Wild Kernels' kernel; the BakaSU app's release and nightly links are on the Done step), and a clean install
    or keeping data. Test builds show up with `?testers` on the address.
 3. **Download.** The zip goes into the browser's private storage (OPFS) and is checked against its SHA-256 as it
    arrives. A closed tab or a dropped connection resumes from where it stopped, with a Range request. A zip the user

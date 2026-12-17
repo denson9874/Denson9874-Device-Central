@@ -1,8 +1,8 @@
 // worker/index.ts's fetch handler on a fake R2 bucket: the keys each path reads, and the answers.
 
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Release, fileUrl, parseManifest } from "../src/releases.ts";
-import { DEVICES } from "../worker/http.ts";
+import { DEVICES, VANILLA_ORIGIN } from "../worker/http.ts";
 import worker from "../worker/index.ts";
 import { env } from "./cloudflare-workers-stub.ts";
 import { bytes } from "./helpers.ts";
@@ -394,6 +394,55 @@ describe("Worker: /dl/<device>/<file>", () => {
 		bucket.put(`${DIR}/${ZIP}`, data);
 		expect((await call(`/dl/cheetah/testers/%2e%2e/${ZIP}`)).status).toBe(200);
 		expect(bucket.calls[0]).toEqual(["head", `${DIR}/${ZIP}`]);
+	});
+});
+
+describe("Worker: Vanilla builds", () => {
+	afterEach(() => vi.unstubAllGlobals());
+	const V = "ExpressiveOS-17.0-20261217-grizzly-2.0-Vanilla-Official";
+	const asked: { url: string; init: RequestInit }[] = [];
+	const origin = (answer: () => Response) => {
+		asked.length = 0;
+		vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+			asked.push({ url, init });
+			return answer();
+		});
+	};
+
+	it("serves the Vanilla server's manifest", async () => {
+		origin(() => new Response('{"schema":1}'));
+		const res = await call("/api/releases/vanilla/grizzly");
+		expect([res.status, await res.text(), res.headers.get("Cache-Control")]).toEqual([200, '{"schema":1}', "public, max-age=60"]);
+		expect(asked.map((a) => [a.url, a.init.redirect])).toEqual([[`${VANILLA_ORIGIN}/grizzly/flasher.json`, "manual"]]);
+		expect(bucket.calls).toEqual([]);
+	});
+
+	it("says when there is none, and when the server can't be reached or redirects", async () => {
+		origin(() => new Response(null, { status: 404 }));
+		expect((await call("/api/releases/vanilla/grizzly")).status).toBe(404);
+		origin(() => new Response(null, { status: 302, headers: { Location: "https://example.com/" } }));
+		expect((await call("/api/releases/vanilla/grizzly")).status).toBe(502);
+		expect((await call(`/dl/vanilla/grizzly/${V}-fastboot.zip`)).status).toBe(502);
+		origin(() => {
+			throw new TypeError("down");
+		});
+		expect((await call("/api/releases/vanilla/grizzly")).status).toBe(502);
+		expect((await call(`/dl/vanilla/grizzly/${V}-fastboot.zip`)).status).toBe(502);
+	});
+
+	it("streams a file from the release's folder, and passes a range on", async () => {
+		origin(() => new Response("part", { status: 206, headers: { "Content-Range": "bytes 4-7/9", "Content-Length": "4", "Set-Cookie": "a=b", "Content-Type": "text/html" } }));
+		const res = await call(`/dl/vanilla/grizzly/${V}-fastboot.zip`, { headers: { Range: "bytes=4-", Cookie: "c=d" } });
+		expect([res.status, await res.text(), res.headers.get("Content-Range"), res.headers.get("Content-Type"), res.headers.get("Set-Cookie")]).toEqual([206, "part", "bytes 4-7/9", "application/zip", null]);
+		expect(asked[0].url).toBe(`${VANILLA_ORIGIN}/grizzly/${V}/${V}-fastboot.zip`);
+		expect([...(asked[0].init.headers as Headers)]).toEqual([["range", "bytes=4-"]]);
+	});
+
+	it("asks the server for nothing but a Vanilla release's zip or stock boot", async () => {
+		origin(() => new Response("x"));
+		for (const p of [`/dl/vanilla/panther/${V}-fastboot.zip`, `/dl/vanilla/grizzly/${V}-ota.zip`, "/dl/vanilla/grizzly/ExpressiveOS-17.0-20261217-grizzly-2.0-Official-fastboot.zip", "/dl/vanilla/grizzly/flasher.json", "/api/releases/vanilla/panther"])
+			expect((await call(p)).status, p).toBe(404);
+		expect(asked).toEqual([]);
 	});
 });
 
