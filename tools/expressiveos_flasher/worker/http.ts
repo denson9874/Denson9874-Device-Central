@@ -7,6 +7,18 @@ export function releaseFileRe(device: string): RegExp {
 	return new RegExp(`^ExpressiveOS-\\d+\\.\\d+-\\d{8}-${device}-[0-9][0-9.]*-[A-Za-z]+(?:-r\\d+)?(?:-fastboot\\.zip|-boot-stock\\.img)(?:\\.sha256)?$`);
 }
 
+/**
+ * Where the Vanilla builds (no Google apps) are: the Vanilla maintainer's server, with
+ * <device>/flasher.json and each release's files in <device>/<release>/.
+ */
+export const VANILLA_ORIGIN = "https://eos.mje.ninja";
+
+/** The path of a Vanilla release's file on VANILLA_ORIGIN, or null for any other name. */
+export function vanillaFilePath(device: string, name: string): string | null {
+	const m = new RegExp(`^(ExpressiveOS-\\d+\\.\\d+-\\d{8}-${device}-[0-9][0-9.]*-Vanilla-[A-Za-z]+(?:-r\\d+)?)(?:-fastboot\\.zip|-boot-stock\\.img)$`).exec(name);
+	return m ? `/${device}/${m[1]}/${name}` : null;
+}
+
 /** A single byte range ("bytes=a-b", "bytes=a-" or "bytes=-n"), or null for the whole file. */
 export function parseRange(header: string | null, size: number): { start: number; end: number } | "unsatisfiable" | null {
 	const m = /^bytes=(\d*)-(\d*)$/.exec(header?.trim() ?? "");

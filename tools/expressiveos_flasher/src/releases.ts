@@ -49,7 +49,17 @@ const SHA256_RE = /^[0-9a-f]{64}$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const TIME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
 
-const nameRe = (device: string) => new RegExp(`^ExpressiveOS-\\d+\\.\\d+-\\d{8}-${device}-[0-9][0-9.]*-[A-Za-z]+(?:-r\\d+)?$`);
+const nameRe = (device: string, vanilla: boolean) =>
+	new RegExp(`^ExpressiveOS-\\d+\\.\\d+-\\d{8}-${device}-[0-9][0-9.]*-${vanilla ? "Vanilla-" : ""}[A-Za-z]+(?:-r\\d+)?$`);
+
+/**
+ * A Vanilla build (no Google apps), by its name: -Vanilla follows the version. The two editions are
+ * signed with different keys, so going from one to the other takes a clean install.
+ */
+export const isVanilla = (r: Pick<Release, "name">) => /^ExpressiveOS-[^-]+-[^-]+-[^-]+-[^-]+-Vanilla-/.test(r.name);
+
+/** What the page calls a build: its version, and Vanilla for one. */
+export const releaseTitle = (r: Pick<Release, "name" | "version">) => `ExpressiveOS ${r.version}${isVanilla(r) ? " Vanilla" : ""}`;
 
 function fileOk(f: unknown, want: string): f is ReleaseFile {
 	if (!f || typeof f !== "object") return false;
@@ -58,10 +68,10 @@ function fileOk(f: unknown, want: string): f is ReleaseFile {
 }
 
 /** Why an entry isn't a usable release of the device, or null. */
-export function releaseError(e: unknown, device: string): string | null {
+export function releaseError(e: unknown, device: string, vanilla = false): string | null {
 	if (!e || typeof e !== "object") return "not an object";
 	const r = e as Record<string, unknown>;
-	if (typeof r.name !== "string" || !nameRe(device).test(r.name)) return `name ${String(r.name).slice(0, 80)}`;
+	if (typeof r.name !== "string" || !nameRe(device, vanilla).test(r.name)) return `name ${String(r.name).slice(0, 80)}`;
 	if (r.channel !== "release" && r.channel !== "testers") return `${r.name}: channel`;
 	for (const k of ["android", "version", "type"]) if (typeof r[k] !== "string") return `${r.name}: ${k}`;
 	if (typeof r.date !== "string" || !DATE_RE.test(r.date)) return `${r.name}: date`;
@@ -90,7 +100,7 @@ export function rnum(name: string): number {
  * The manifest's usable releases, newest first. Entries that don't check out are left out, but a
  * manifest listing one (name, channel) twice isn't valid: the page tells builds apart by the two.
  */
-export function parseManifest(value: unknown, device: string): { releases: Release[]; skipped: string[] } {
+export function parseManifest(value: unknown, device: string, vanilla = false): { releases: Release[]; skipped: string[] } {
 	if (!value || typeof value !== "object") throw new ReleasesError("The build list isn't valid", "invalid");
 	const m = value as Record<string, unknown>;
 	if (m.schema !== 1) throw new ReleasesError("The build list is in a newer format than this page knows; reload the page", "invalid");
@@ -106,7 +116,7 @@ export function parseManifest(value: unknown, device: string): { releases: Relea
 			if (seen.has(key)) throw new ReleasesError("The build list isn't valid", "invalid");
 			seen.add(key);
 		}
-		const why = releaseError(e, device);
+		const why = releaseError(e, device, vanilla);
 		if (why) skipped.push(why);
 		else releases.push(e as Release);
 	}
@@ -174,9 +184,30 @@ export async function fetchReleases(device: string, signal?: AbortSignal): Promi
 	return releases;
 }
 
-/** Where the Worker serves a release's file: v2 unless loaded from the 1.x fallback manifest; testers in testers/. */
+/**
+ * The phone's Vanilla builds. They come from the Vanilla maintainer's own server, through the
+ * Worker, with a manifest of the same format. Only Vanilla releases count in it. When it can't be
+ * read the page still has the builds with Google apps, so that is never an error.
+ */
+export async function fetchVanillaReleases(device: string, signal?: AbortSignal): Promise<Release[]> {
+	try {
+		const res = await requestManifest(`/api/releases/vanilla/${encodeURIComponent(device)}`, signal);
+		if (!res.ok) return [];
+		const { releases, skipped } = parseManifest(await res.json(), device, true);
+		if (skipped.length) console.warn("Vanilla builds left out of the list:", skipped);
+		return releases.filter((r) => r.channel === "release");
+	} catch (e) {
+		if (signal?.aborted) throw e;
+		console.warn("The Vanilla build list didn't load:", e);
+		return [];
+	}
+}
+
+/** Where the Worker serves a release's file: v2 unless loaded from the 1.x fallback manifest; testers in testers/; Vanilla builds from vanilla/. */
 export const fileUrl = (device: string, release: Pick<Release, "channel" | "legacyV1">, file: string) =>
-	`/dl/${release.legacyV1 ? "" : "v2/"}${encodeURIComponent(device)}/${release.channel === "testers" ? "testers/" : ""}${encodeURIComponent(file)}`;
+	isVanilla({ name: file })
+		? `/dl/vanilla/${encodeURIComponent(device)}/${encodeURIComponent(file)}`
+		: `/dl/${release.legacyV1 ? "" : "v2/"}${encodeURIComponent(device)}/${release.channel === "testers" ? "testers/" : ""}${encodeURIComponent(file)}`;
 
 export function formatBytes(n: number): string {
 	if (n >= 1024 ** 3) return `${(n / 1024 ** 3).toFixed(n >= 10 * 1024 ** 3 ? 0 : 1)} GB`;
