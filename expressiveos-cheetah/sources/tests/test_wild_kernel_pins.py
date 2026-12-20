@@ -17,7 +17,10 @@ KSU_CONF = KIT_DIR / "ksu" / "ksu.conf"
 KSU_README = KIT_DIR / "ksu" / "README.md"
 FETCH_KSU_SH = KIT_DIR / "ksu" / "fetch-ksu.sh"
 PIN_CONF = KIT_DIR / "pins" / "wild-kernel.conf"
-REL_NOTES_20 = KIT_DIR / "release-notes" / "2.0.md"
+REL_NOTES_2X = (
+    KIT_DIR / "release-notes" / "2.0.md",
+    KIT_DIR / "release-notes" / "2.0.1.md",
+)
 
 SHARED_KEYS = (
     "version",
@@ -97,23 +100,24 @@ class TestWildKernelPins(unittest.TestCase):
             self.assertRegex(ksu[k], r"^[0-9a-f]{64}$")
 
     def test_release_notes_match_pinned_kernel_versions(self) -> None:
-        notes = REL_NOTES_20.read_text(encoding="utf-8")
-        self.assertNotIn(
-            "6.12.92",
-            notes,
-            "release-notes/2.0.md still advertises 6.12.92 instead of CP4A-matched 6.12.81",
-        )
-        self.assertIn(
-            "https://github.com/Baka-SU/BakaSU/releases/tag/v1.0.0",
-            notes,
-            "release-notes/2.0.md must link to BakaSU v1.0.0 release matching r24 UAPI",
-        )
-        for p11 in ("kodiak", "grizzly", "cubs", "yogi"):
-            self.assertRegex(
+        for notes_path in REL_NOTES_2X:
+            notes = notes_path.read_text(encoding="utf-8")
+            self.assertNotIn(
+                "6.12.92",
                 notes,
-                rf"(?m)^@{p11}\s+.*6\.12\.81",
-                f"release-notes/2.0.md missing @{p11} 6.12.81 bullet",
+                f"{notes_path.name} still advertises 6.12.92 instead of CP4A-matched 6.12.81",
             )
+            self.assertIn(
+                "https://github.com/Baka-SU/BakaSU/releases/tag/v1.0.0",
+                notes,
+                f"{notes_path.name} must link to BakaSU v1.0.0 release matching r24 UAPI",
+            )
+            for p11 in ("kodiak", "grizzly", "cubs", "yogi"):
+                self.assertRegex(
+                    notes,
+                    rf"(?m)^@{p11}\s+.*6\.12\.81",
+                    f"{notes_path.name} missing @{p11} 6.12.81 bullet",
+                )
 
     def test_ksu_readme_and_fetch_script_match_6_12_81_and_curl_timeouts(self) -> None:
         readme = KSU_README.read_text(encoding="utf-8")
