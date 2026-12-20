@@ -61,8 +61,15 @@ class TestWildKernelPins(unittest.TestCase):
 
     def test_cp4a_module_abi_matched_kmi_pins(self) -> None:
         ksu = parse_kv(KSU_CONF)
-        self.assertEqual(ksu["version"], "r23")
-        self.assertEqual(ksu["bakasu_version_code"], "35262")
+        self.assertEqual(ksu["version"], "r24")
+        self.assertEqual(ksu["bakasu_version_code"], "35345")
+        self.assertIn(
+            ksu["release_url"],
+            {
+                "https://github.com/WildKernels/GKI_KernelSU_SUSFS/releases/download/r24",
+                "https://github.com/ExpressiveOS/GKI_KernelSU_SUSFS/releases/download/r24",
+            },
+        )
 
         # Tensor G2/G3 (cheetah/husky): 6.1.162 matches stock CP4A aoc_alsa_dev_util.ko jiffies ABI
         self.assertEqual(
@@ -71,7 +78,7 @@ class TestWildKernelPins(unittest.TestCase):
         )
         self.assertEqual(
             ksu["zip_android14-6.1_sha256"],
-            "1487c313ee5ae451f97eff0b832340193279377e4539ce686cf7713e455672b3",
+            "aa3137d54c7f63dc9646b94daa34e9ce9660734eb532392190eaeb9544d92960",
         )
         self.assertEqual(ksu["uname_android14-6.1"], "6.1.162-android14-Wild")
 
@@ -82,7 +89,7 @@ class TestWildKernelPins(unittest.TestCase):
         )
         self.assertEqual(
             ksu["zip_android16-6.12_sha256"],
-            "9f7538796d0a83b19532ea8b39fb7a5bce4d3ac71ef333d8de1e0a657de1cd2c",
+            "0048c3c8d7fe1f58f8ebf15747143b9cf50ca011ef124248f8b78f237beac2ed",
         )
         self.assertEqual(ksu["uname_android16-6.12"], "6.12.81-android16-Wild")
 
@@ -95,6 +102,11 @@ class TestWildKernelPins(unittest.TestCase):
             "6.12.92",
             notes,
             "release-notes/2.0.md still advertises 6.12.92 instead of CP4A-matched 6.12.81",
+        )
+        self.assertIn(
+            "https://github.com/Baka-SU/BakaSU/releases/tag/v1.0.0",
+            notes,
+            "release-notes/2.0.md must link to BakaSU v1.0.0 release matching r24 UAPI",
         )
         for p11 in ("kodiak", "grizzly", "cubs", "yogi"):
             self.assertRegex(

@@ -12,8 +12,10 @@ conf="$here/ksu.conf"
 get() { sed -n "s/^$1=//p" "$conf" | head -1; }
 version=$(get version)
 [[ "$version" =~ ^r[0-9]+$ ]] || { echo "ksu.conf: version must look like r22" >&2; exit 1; }
-[[ "$(get release_url)" == "https://github.com/WildKernels/GKI_KernelSU_SUSFS/releases/download/$version" ]] \
-    || { echo "ksu.conf: release_url must be Wild Kernels' $version release" >&2; exit 1; }
+rel_url=$(get release_url)
+[[ "$rel_url" == "https://github.com/WildKernels/GKI_KernelSU_SUSFS/releases/download/$version" || \
+   "$rel_url" == "https://github.com/ExpressiveOS/GKI_KernelSU_SUSFS/releases/download/$version" ]] \
+    || { echo "ksu.conf: release_url must be WildKernels' or ExpressiveOS/GKI_KernelSU_SUSFS's $version release" >&2; exit 1; }
 dir=~/android-dt/wild/$version; mkdir -p "$dir"
 for kmi in android14-6.1 android16-6.12; do
     f=$(get "zip_$kmi"); sha=$(get "zip_${kmi}_sha256"); u=$(get "uname_$kmi")
