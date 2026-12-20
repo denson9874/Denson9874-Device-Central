@@ -9,7 +9,7 @@ the release notes). `EOS_KSU=none` ships the stock boot and no root.
 
 ## How it works
 
-- **The kernel.** `ksu.conf` pins one Wild release (`r23`, BakaSU kernel version `35262`) and, per KMI, its BakaSU AnyKernel3 zip
+- **The kernel.** `ksu.conf` pins one Wild release (`r24`, BakaSU `v1.0.0` kernel version `35345`, built from [ExpressiveOS/GKI_KernelSU_SUSFS](https://github.com/ExpressiveOS/GKI_KernelSU_SUSFS) forked from [WildKernels/GKI_KernelSU_SUSFS](https://github.com/WildKernels/GKI_KernelSU_SUSFS)) and, per KMI, its BakaSU AnyKernel3 zip
   (SHA-256 as GitHub lists it) and the `Linux version` its `Image` must say. `fetch-ksu.sh` downloads
   them to `~/android-dt/wild/<version>/` and unpacks each `Image` to `<kmi>/Image`.
   - **Never use "Direct install" inside the BakaSU manager:** root is already built into Wild's `boot.img`
