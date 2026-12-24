@@ -125,4 +125,11 @@ perl -e 'alarm 30; exec @ARGV' -- find device/ vendor/ packages/ frameworks/ -na
 # Find RRO overlays targeting Launcher or SystemUI
 rg -n 'targetPackage="(com\.android\.systemui|dev\.launcher\.expressive\.l3|com\.android\.launcher3)"' \
   device/ vendor/ packages/ overlays/
+
+# Fast incremental siso build on voltage-build over non-interactive SSH (skips Soong/Kati regen;
+# OUT_DIR=out is mandatory for header-abi-dumper --root-dir $OUT_DIR:out; Evolver compiles via SettingsGoogle):
+OUT_DIR=out prebuilts/siso/linux-x86/siso --log_dir "$PWD/out" ninja \
+  -batch=false -fast_local -local_jobs=32 -d keepdepfile -d keeprsp \
+  --config_repo_dir=out/siso_config -f out/combined-eos_cheetah.ninja \
+  SystemUI-core SystemUiEosRoboTests SystemUIGoogle SettingsGoogle SettingsRoboTests
 ~~~
