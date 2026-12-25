@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>org.expressiveos.pr-reviewer</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>__HOME__/.local/bin/eos-pr-review</string>
+    <string>--watch</string>
+    <string>--model</string>
+    <string>__MODEL__</string>
+    <string>--interval</string>
+    <string>180</string>
+    <string>--idle-unload</string>
+    <string>600</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>__HOME__/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+  <key>StandardOutPath</key>
+  <string>__HOME__/.cache/eos-pr-review/watcher.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>__HOME__/.cache/eos-pr-review/watcher.err.log</string>
+</dict>
+</plist>

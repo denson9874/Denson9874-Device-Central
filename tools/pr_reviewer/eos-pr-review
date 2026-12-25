@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Zero-cost local M1 Pro MLX + The-PR-Agent OSS reviewer launcher.
+set -euo pipefail
+
+SOURCE="${BASH_SOURCE[0]}"
+while [ -L "$SOURCE" ]; do
+  DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+  TARGET="$(readlink "$SOURCE")"
+  case "$TARGET" in
+    /*) SOURCE="$TARGET" ;;
+    *) SOURCE="$DIR/$TARGET" ;;
+  esac
+done
+SCRIPT_DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+exec python3 -B "${SCRIPT_DIR}/eos_pr_review.py" "$@"

@@ -1,0 +1,58 @@
+[config]
+ignore_glob = [
+  "*.so", "*.apk", "*.jar", "*.apex", "*.capex",
+  "*.img", "*.bin", "*.mbn", "*.elf", "*.fw",
+  "*.dtb", "*.dtbo", "*.ko", "*.odex", "*.vdex",
+  "*.oat", "*.art", "*.pb", "*.prof", "*.png",
+  "*.webp", "*.jpg", "*.zip", "*.tar*", "*.zst",
+  "proprietary/**", "prebuilts/**", "firmware/**", "radio/**"
+]
+
+[pr_description]
+enable_pr_diagram = true
+collapsible_file_list = "adaptive"
+enable_semantic_files_types = true
+add_original_user_description = true
+enable_large_pr_handling = true
+max_ai_calls = 2
+
+[pr_reviewer]
+require_tests_review = false
+require_estimate_effort_to_review = true
+require_security_review = true
+require_risk_assessment = true
+require_failure_modes = true
+require_merge_recommendation = true
+inline_key_issues = true
+persistent_comment = true
+persistent_finding_state = true
+show_previous_findings_summary = true
+enable_risk_checks = true
+num_max_findings = 8
+sensitive_paths = [
+  "**/sepolicy/**",
+  "**/*.te",
+  "**/*_contexts",
+  "**/Android.bp",
+  "**/Android.mk",
+  "**/BoardConfig*.mk",
+  "**/device*.mk",
+  "**/proprietary-files*.txt",
+  "**/init*.rc",
+  "**/fstab*",
+  "**/manifest*.xml",
+  "**/compatibility_matrix*.xml",
+]
+extra_instructions = """
+You are reviewing an ExpressiveOS Android 17 custom ROM device, hardware, or vendor tree (Pixel/Tensor AOSP/Soong/Make/SELinux/HAL).
+Prioritize catching these real-world ROM breakage patterns:
+1. SELinux (.te, file_contexts, service_contexts, property_contexts, seapp_contexts): Flag potential neverallow violations, overly broad permissions, duplicate labels, or missing contexts for new binaries/HALs.
+2. Build system (Android.bp, Android.mk, BoardConfig.mk, device.mk, proprietary-files.txt): Flag duplicate module definitions, broken relative paths, partition mismatches (system vs vendor vs product vs system_ext), missing PRODUCT_PACKAGES entries, or duplicate APK/RRO overrides on GMS targets.
+3. Init scripts (init.*.rc): Flag invalid triggers, wrong user/group/seclabel/capabilities, missing oneshot/class definitions, or early-boot race conditions.
+4. Overlays, VINTF & configs (RRO XMLs, audio/media/manifest/compatibility_matrix XMLs): Flag malformed XML, mismatched VINTF HAL versions, HIDL/AIDL interface discrepancies, or broken overlay targetPackage/targetName.
+5. Kernel / vendor module ABI & boot safety: Flag prebuilt kernel/vendor_dlkm ABI mismatches or fstab/checkpoint changes risking Virtual A/B bootloops.
+6. Ignore formatting nitpicks and boilerplate copyright headers.
+"""
+
+[pr_code_suggestions]
+committable_code_suggestions = true

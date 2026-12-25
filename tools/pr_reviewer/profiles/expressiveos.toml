@@ -1,0 +1,59 @@
+[config]
+ignore_glob = [
+  "*.so", "*.apk", "*.jar", "*.apex", "*.capex",
+  "*.img", "*.bin", "*.mbn", "*.elf", "*.fw",
+  "*.dtb", "*.dtbo", "*.ko", "*.odex", "*.vdex",
+  "*.oat", "*.art", "*.pb", "*.prof", "*.png",
+  "*.webp", "*.jpg", "*.zip", "*.tar*", "*.zst",
+  "proprietary/**", "prebuilts/**", "firmware/**", "radio/**"
+]
+
+[pr_description]
+enable_pr_diagram = true
+collapsible_file_list = "adaptive"
+enable_semantic_files_types = true
+add_original_user_description = true
+enable_large_pr_handling = true
+max_ai_calls = 2
+
+[pr_reviewer]
+require_tests_review = false
+require_estimate_effort_to_review = true
+require_security_review = true
+require_risk_assessment = true
+require_failure_modes = true
+require_merge_recommendation = true
+inline_key_issues = true
+persistent_comment = true
+persistent_finding_state = true
+show_previous_findings_summary = true
+enable_risk_checks = true
+num_max_findings = 8
+sensitive_paths = [
+  "**/privapp-permissions*.xml",
+  "**/sepolicy/**",
+  "**/*.te",
+  "**/*_contexts",
+  "**/Android.bp",
+  "**/Android.mk",
+  "**/BoardConfig*.mk",
+  "**/device*.mk",
+  "**/core/res/res/values/public*.xml",
+  "**/default.xml",
+  ".github/workflows/**",
+]
+extra_instructions = """
+You are reviewing ExpressiveOS Android 17 (API 37) platform, SystemUI, Settings, framework, sepolicy, or vendor source code.
+Prioritize catching these real-world stability and boot-safety regressions:
+1. Kotlin init {} order: Member val/var properties with backing fields MUST be declared above any init {} block (applicationScope uses Dispatchers.Main.immediate and runs synchronously inside <init>).
+2. Parallel onBootPhase & off-main Looper safety (Android 17 CP4A): Flag bare Handler(), new Handler(), android.os.Handler(), or Looper.myLooper() reachable from SystemService.onBootPhase(), SystemUIBg LifecycleListeners, or background CoreStartables; require explicit Looper.getMainLooper() or HandlerThread looper and volatile shared statics.
+3. SceneContainerFlag legacy crashes: Flag eager .get() on Lazy<ScrimController>, Lazy<QuickSettingsControllerImpl>, Lazy<NotificationPanelViewController>, or Lazy<ShadeControllerImpl> without a !SceneContainerFlag.isEnabled guard.
+4. Compose layout crashes: Flag BoxWithConstraints, Lazy*, *TabRow, HorizontalPager, VerticalPager, or SubcomposeLayout inside an IntrinsicSize.Min or IntrinsicSize.Max subtree.
+5. sdk_version: "system_current" boundary (packages/SettingsLib/**, Spa/**, ax_compose/**): Flag @hide platform APIs (e.g. Settings.Secure.EOS_*, Configuration.assetsSeq, UserHandle.USER_CURRENT) or non-public @android: XML references.
+6. Framework & security: Flag framework-res private resource ID shifts, system_server re-entrancy, missing privapp-permissions for privileged permissions, exported components missing UID/permission checks, and SELinux neverallow risks.
+7. Existing Tricky Store / Play Integrity Fix / spoofing UI / WildKernels BakaSU features are frozen as-is: do not request removing untouched existing features, but flag any NEW Play Integrity/RKP bypass tuning or keybox-fetching code.
+8. Ignore formatting nitpicks and upstream copyright headers.
+"""
+
+[pr_code_suggestions]
+committable_code_suggestions = true

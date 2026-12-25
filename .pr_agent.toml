@@ -1,0 +1,54 @@
+[config]
+ignore_glob = [
+  "*.so", "*.apk", "*.jar", "*.apex", "*.capex",
+  "*.img", "*.bin", "*.mbn", "*.elf", "*.fw",
+  "*.dtb", "*.dtbo", "*.ko", "*.odex", "*.vdex",
+  "*.oat", "*.art", "*.pb", "*.prof", "*.png",
+  "*.webp", "*.jpg", "*.zip", "*.tar*", "*.zst",
+  "proprietary/**", "prebuilts/**", "firmware/**", "radio/**"
+]
+
+[pr_description]
+enable_pr_diagram = true
+collapsible_file_list = "adaptive"
+enable_semantic_files_types = true
+add_original_user_description = true
+enable_large_pr_handling = true
+max_ai_calls = 2
+
+[pr_reviewer]
+require_tests_review = true
+require_estimate_effort_to_review = true
+require_security_review = true
+require_risk_assessment = true
+require_failure_modes = true
+require_merge_recommendation = true
+inline_key_issues = true
+persistent_comment = true
+persistent_finding_state = true
+show_previous_findings_summary = true
+enable_risk_checks = true
+num_max_findings = 8
+sensitive_paths = [
+  ".github/workflows/**",
+  "expressiveos-cheetah/eos.conf",
+  "expressiveos-cheetah/devices/*.conf",
+  "expressiveos-cheetah/tools/eos-ota.sh",
+  "expressiveos-cheetah/tools/eos-pack.sh",
+  "expressiveos-cheetah/tools/eos-keys-move.sh",
+  "expressiveos-cheetah/tools/server-cleanup.sh",
+  "tools/expressiveos_flasher/**",
+  "tools/ota_mirror/**",
+]
+extra_instructions = """
+You are reviewing ExpressiveOS Device Central (build kit, release tooling, CI workflows, flasher, OTA mirror, and test suites).
+Prioritize catching these real-world stability and safety regressions:
+1. Subprocess / network / ADB / SSH hangs: Every test case and shell/Python subprocess, PTY, SSH, ADB, or HTTP call MUST enforce an explicit timeout.
+2. macOS vs Linux portability: Flag GNU-only sed/stat flags or Bash 4+ features (mapfile, associative arrays) in scripts expected to run on macOS Bash 3.2.
+3. Release & OTA safety: Flag any unguarded upload/flash/cleanup/deploy path, broken A/B update_engine completion gates (matching bare ErrorCode::kSuccess instead of PostinstallRunnerAction / 'Update successfully applied, waiting to reboot'), or malformed OTA JSON schemas.
+4. Security & secrets: Flag any exposure of tokens, keyboxes, custom.pif.prop, signing keys (*.pk8, *.jks, *.keystore, *.p12), .env/.dev.vars, or unsafe pull_request_target checkout-and-execute patterns in GitHub Actions.
+5. Ignore formatting nitpicks and boilerplate comments.
+"""
+
+[pr_code_suggestions]
+committable_code_suggestions = true
