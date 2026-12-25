@@ -92,6 +92,24 @@ const SINGLE_QUOTE_RE = /[\u2018\u2019\u201A\u201B]/g;
 const DOUBLE_QUOTE_RE = /[\u201C\u201D\u201E\u201F]/g;
 const LATIN_DIACRITIC_RE = /([a-z\u00C0-\u024F\u1E00-\u1EFF][\u0323]*)[\u0300-\u036F]+/g;
 
+const UPPER_GREEK_HOMOGLYPHS: Record<string, string> = {
+	"\u0391": "a",
+	"\u0392": "b",
+	"\u0395": "e",
+	"\u0396": "z",
+	"\u0397": "h",
+	"\u0399": "i",
+	"\u039A": "k",
+	"\u039C": "m",
+	"\u039D": "n",
+	"\u039F": "o",
+	"\u03A1": "p",
+	"\u03A4": "t",
+	"\u03A5": "y",
+	"\u03A7": "x",
+};
+const UPPER_GREEK_RE = /[\u0391\u0392\u0395\u0396\u0397\u0399\u039A\u039C\u039D\u039F\u03A1\u03A4\u03A5\u03A7]/;
+
 const HOMOGLYPHS: Record<string, string> = {
 	// Cyrillic lowercase lookalikes (NFKC + lowercase already ran)
 	"\u0430": "a",
@@ -237,14 +255,14 @@ function cleanBase(text: string): string {
 		.trim();
 }
 
-function foldHomoglyphs(text: string): string {
+function foldChars(text: string, table: Record<string, string>): string {
 	let out = "";
 	let skipCombining = false;
 	for (const ch of text) {
 		if (skipCombining && /[\u0300-\u036F]/.test(ch)) {
 			continue;
 		}
-		const mapped = HOMOGLYPHS[ch];
+		const mapped = table[ch];
 		if (mapped !== undefined) {
 			out += mapped;
 			skipCombining = true;
@@ -254,6 +272,41 @@ function foldHomoglyphs(text: string): string {
 		}
 	}
 	return out;
+}
+
+export function foldWithOffsetMap(text: string): { text: string; starts: number[]; ends: number[] } {
+	let out = "";
+	const starts: number[] = [];
+	const ends: number[] = [];
+	let srcPos = 0;
+	let skipCombining = false;
+	for (const ch of text) {
+		const srcStart = srcPos;
+		const srcEnd = srcPos + ch.length;
+		srcPos = srcEnd;
+		if (skipCombining && /[\u0300-\u036F]/.test(ch)) {
+			if (ends.length > 0) ends[ends.length - 1] = srcEnd;
+			continue;
+		}
+		const stripped = ch.normalize("NFD").replace(LATIN_DIACRITIC_RE, "$1").normalize("NFC");
+		const mapped = HOMOGLYPHS[stripped];
+		if (mapped !== undefined) {
+			for (let i = 0; i < mapped.length; i++) {
+				starts.push(srcStart);
+				ends.push(srcEnd);
+			}
+			out += mapped;
+			skipCombining = true;
+		} else {
+			for (let i = 0; i < stripped.length; i++) {
+				starts.push(srcStart);
+				ends.push(srcEnd);
+			}
+			out += stripped;
+			skipCombining = false;
+		}
+	}
+	return { text: out, starts, ends };
 }
 
 function detectMixedScriptToken(nativeText: string): boolean {
@@ -273,10 +326,19 @@ export function normalizeText(raw: string): TextViews {
 	const strippedInvisibles = input.replace(ZERO_WIDTH_RE, "");
 	const zeroWidthStripped = strippedInvisibles.length !== input.length || LATIN_ZWNJ_RE.test(strippedInvisibles);
 
-	const native = cleanBase(strippedInvisibles.replace(/\u200C/g, ""));
+	const rawNoZwnj = strippedInvisibles.replace(/\u200C/g, "");
+	const native = cleanBase(rawNoZwnj);
 	const nativeZwnjSpaced = cleanBase(strippedInvisibles.replace(/\u200C/g, " "));
 	const latinFolded = native.normalize("NFD").replace(LATIN_DIACRITIC_RE, "$1").normalize("NFC");
-	const folded = foldHomoglyphs(latinFolded);
+	// Map uppercase Greek confusables before lowercasing so Ν/Η/Υ do not collapse to ν/η/υ in folded.
+	const nfkcNoZwnj = rawNoZwnj.replace(ARABIC_MARKS_RE, "").normalize("NFKC");
+	const upperGreekLatinFolded = UPPER_GREEK_RE.test(nfkcNoZwnj)
+		? cleanBase(foldChars(nfkcNoZwnj, UPPER_GREEK_HOMOGLYPHS))
+				.normalize("NFD")
+				.replace(LATIN_DIACRITIC_RE, "$1")
+				.normalize("NFC")
+		: latinFolded;
+	const folded = foldChars(upperGreekLatinFolded, HOMOGLYPHS);
 	const hasMixedScriptToken = detectMixedScriptToken(native);
 
 	return {
@@ -367,7 +429,8 @@ function parseCandidateUrl(
 			const hasStartApp = parsed.searchParams.has("startapp");
 			const isTelegramBot = domain.endsWith("bot") || hasStart || hasStartApp;
 			const isTelegramMiniApp = hasStartApp;
-			const isAllowed = isAllowedHost("t.me", allowHosts) || allowTgHandles.has(domain);
+			const isAllowed =
+				!hasStart && !hasStartApp && !isTelegramMiniApp && (isAllowedHost("t.me", allowHosts) || allowTgHandles.has(domain));
 			return {
 				entry: {
 					raw,
@@ -398,8 +461,9 @@ function parseCandidateUrl(
 	const isShortener = isAllowedHost(host, SHORTENERS);
 	const isWhatsApp = isAllowedHost(host, WHATSAPP_HOSTS);
 
+	const normalizedTgHost = host.startsWith("www.") && TG_HOSTS.has(host.slice(4)) ? host.slice(4) : host;
 	let tgSubdomainHandle: string | undefined;
-	const isExactTgHost = TG_HOSTS.has(host);
+	const isExactTgHost = TG_HOSTS.has(normalizedTgHost);
 	if (!isExactTgHost) {
 		for (const tgRoot of TG_HOSTS) {
 			if (host.endsWith(`.${tgRoot}`)) {
@@ -415,6 +479,7 @@ function parseCandidateUrl(
 	let isTelegramInvite = false;
 	let isTelegramMiniApp = false;
 	let isTelegramBot = false;
+	let hasTgStartParam = false;
 	let tgHandle: string | undefined;
 
 	if (isExactTgHost || tgSubdomainHandle !== undefined) {
@@ -451,13 +516,16 @@ function parseCandidateUrl(
 			const subLower = (restSegs[0] ?? "").toLowerCase();
 			const hasStart = parsed.searchParams.has("start");
 			const hasStartApp = parsed.searchParams.has("startapp");
+			hasTgStartParam = hasStart || hasStartApp;
 			const directMiniApp = Boolean(tgHandle?.endsWith("bot") && subLower && !/^\d+$/.test(subLower));
 			isTelegramMiniApp = hasStartApp || subLower === "startapp" || directMiniApp;
 			isTelegramBot = Boolean(tgHandle?.endsWith("bot")) || hasStart || isTelegramMiniApp;
 		}
 	}
 
-	const isAllowed = isAllowedHost(host, allowHosts) || Boolean(tgHandle && allowTgHandles.has(tgHandle));
+	const isAllowed =
+		!(isTelegramMiniApp || hasTgStartParam) &&
+		(isAllowedHost(host, allowHosts) || Boolean(tgHandle && allowTgHandles.has(tgHandle)));
 
 	return {
 		entry: {

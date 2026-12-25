@@ -165,6 +165,59 @@ test("R1 ignores benign English 'is closing in' and 'is moving way too fast' phr
 	assert.ok(scamDirectional.rules.includes("R1"));
 });
 
+test("final fix #5: numeric 'is closing in 24 hours' bans via R1 and uppercase Greek confusables fold before lowercasing", () => {
+	const closingCountdown = evaluateMessage(
+		makeMsg({
+			text: "The chat Expressive Group Chat is closing in 24 hours. Press the Launch button below to join the new chat.",
+		}),
+		baseCtx(),
+	);
+	assert.equal(closingCountdown.action, "ban");
+	assert.ok(closingCountdown.rules.includes("R1"));
+
+	const closingInOnFix = evaluateMessage(
+		makeMsg({ text: "This chat is closing in on a fix for the new group permissions bug" }),
+		baseCtx(),
+	);
+	assert.equal(closingInOnFix.action, "none");
+	assert.equal(closingInOnFix.score, 0);
+
+	const greekR1 = evaluateMessage(
+		makeMsg({
+			text: "The chat Expressive Group Chat is tra\u039Dsitioning to a new group. Press the Launch button below to join the new chat.",
+		}),
+		baseCtx(),
+	);
+	assert.equal(greekR1.action, "ban");
+	assert.ok(greekR1.rules.includes("R1"));
+
+	const greekR1b = evaluateMessage(
+		makeMsg({
+			text: "@ExpressiveLau\u039DcherFeedback check this",
+			reply_markup: { inline_keyboard: [[{ text: "Launch", web_app: { url: "https://evil.example" } }]] },
+		}),
+		baseCtx(),
+	);
+	assert.equal(greekR1b.action, "ban");
+	assert.ok(greekR1b.rules.includes("R1b"));
+});
+
+test("final fix #10: German and English declarative scam warnings do not ban via R1", () => {
+	const deWarn = evaluateMessage(
+		makeMsg({ text: "Achtung, Betrug! Diese Gruppe wurde in eine neue Gruppe verschoben" }),
+		baseCtx(),
+	);
+	assert.notEqual(deWarn.action, "ban", `expected alert/none, got ${deWarn.action} (${deWarn.score} ${deWarn.rules})`);
+	assert.ok(deWarn.score <= 60);
+
+	const enWarn = evaluateMessage(
+		makeMsg({ text: "This is a scam! This group is transitioning to a new group. Press the Launch button below." }),
+		baseCtx(),
+	);
+	assert.notEqual(enWarn.action, "ban", `expected alert/none, got ${enWarn.action} (${enWarn.score} ${enWarn.rules})`);
+	assert.ok(enWarn.score <= 60);
+});
+
 test("R1 and R1b do not double-fire on screenshot scam with inline button", () => {
 	const msg = makeMsg({
 		text: SCREENSHOT_SCAM,
@@ -390,6 +443,80 @@ test("R3 session and code phishing pairings and safety gates", () => {
 	}
 });
 
+test("final fix #1: R3 accountThreat requires account/profile/telegram subject noun and respects meta/warning", () => {
+	const safe = [
+		"KernelSU Next support will be removed in 2.1, check https://reddit.com/r/androidroot/comments/abc",
+		"That feature will be deleted soon, see https://9to5google.com/2026/12/25/test/",
+		"OTA builds drop within 24 hours, watch https://youtube.com/watch?v=abc",
+		"Wait, that module will be removed in Android 17? DM me the new link",
+		"Google Pay will be banned on rooted phones according to https://androidpolice.com/foo",
+		"La nueva build sale en 24 horas, mirala en https://reddit.com/r/androidroot/",
+		"अरे मेरा फोन बंद हो जाएगा, यह लॉग देखो https://i.imgur.com/abc.png",
+		"Is this real? Your Telegram account will be suspended https://evil.xyz",
+	];
+	for (const text of safe) {
+		const v = evaluateMessage(makeMsg({ text }), baseCtx());
+		assert.notEqual(v.action, "ban", `${text}: must not ban (score=${v.score}, rules=${v.rules})`);
+	}
+
+	const ban = evaluateMessage(
+		makeMsg({ text: "Your Telegram account will be suspended https://evil.xyz" }),
+		baseCtx(),
+	);
+	assert.equal(ban.action, "ban");
+	assert.equal(ban.score, 100);
+	assert.ok(ban.rules.includes("R3"));
+});
+
+test("final fix #2: R3 excludes bare 2FA/OTP with plain URLs while keeping code phrases banning", () => {
+	const safe = [
+		"I moved my 2FA to https://bitwarden.com/ and it works great",
+		"My bank OTP is broken on 2.0.2, screenshot https://i.imgur.com/xyz.png",
+	];
+	for (const text of safe) {
+		const v = evaluateMessage(makeMsg({ text }), baseCtx());
+		assert.equal(v.action, "none", `${text}: expected none, got ${v.action} (score=${v.score}, rules=${v.rules})`);
+	}
+
+	const mustBan = [
+		"Enter your 2FA password at https://evil.xyz",
+		"Verify your 2FA code here https://evil.xyz",
+		"Your OTP code expired https://evil.xyz",
+		"Check login code at https://evil.xyz",
+		"Your 5-digit code is ready https://evil.xyz",
+		"Export session string to https://evil.xyz",
+		"Enter your 2FA at https://evil.xyz",
+		"Verify 2FA at https://t.me/FakeAuthBot",
+	];
+	for (const text of mustBan) {
+		const v = evaluateMessage(makeMsg({ text }), baseCtx());
+		assert.equal(v.action, "ban", `${text}: expected ban, got ${v.action} (score=${v.score}, rules=${v.rules})`);
+		assert.ok(v.rules.includes("R3"), `${text}: expected R3`);
+	}
+});
+
+test("final fix #6: R3 blocks multi-sentence meta bypass and cross-script Cyrillic verb + 2FА", () => {
+	const mustBan = [
+		"Why is Telegram down? Visit https://evil.xyz to get your login code",
+		"Why did Telegram send a login code? Check https://evil.xyz",
+		"Пришлите мне ваш 2F\u0410",
+	];
+	for (const text of mustBan) {
+		const v = evaluateMessage(makeMsg({ text }), baseCtx());
+		assert.equal(v.action, "ban", `${text}: expected ban, got ${v.action} (score=${v.score}, rules=${v.rules})`);
+		assert.ok(v.rules.includes("R3"), `${text}: expected R3`);
+	}
+
+	const stillSafe = [
+		"Why does https://accounts.google.com ask for my 2FA",
+		"Никогда не пришлите мне 2F\u0410",
+	];
+	for (const text of stillSafe) {
+		const v = evaluateMessage(makeMsg({ text }), baseCtx());
+		assert.equal(v.action, "none", `${text}: expected none, got ${v.action} (score=${v.score}, rules=${v.rules})`);
+	}
+});
+
 test("R4 crypto drainer and investment lures vs benign words", () => {
 	const drainer = evaluateMessage(
 		makeMsg({ text: "Enter your seed phrase https://drain.xyz" }),
@@ -435,6 +562,25 @@ test("R4 crypto drainer and investment lures vs benign words", () => {
 		assert.equal(v.action, "none", text);
 		assert.equal(v.score, 0, `${text}: expected 0, got ${v.score} (${v.rules})`);
 	}
+});
+
+test("final fix #7 & #12: ROI_RE matches 10x-100x and R4 scopes 'private key' to crypto context", () => {
+	for (const text of [
+		"Guaranteed profit 10x profit",
+		"Daily profit 100x roi",
+		"Send your private key to claim wallet airdrop https://evil.xyz",
+	]) {
+		const v = evaluateMessage(makeMsg({ text }), baseCtx());
+		assert.equal(v.action, "ban", `${text}: expected ban, got ${v.action} (score=${v.score}, rules=${v.rules})`);
+		assert.ok(v.rules.includes("R4"), `${text}: expected R4`);
+	}
+
+	const androidSigning = evaluateMessage(
+		makeMsg({ text: "You need a private key to sign Android builds, see https://source.android.com/docs/core/ota/sign_builds" }),
+		baseCtx(),
+	);
+	assert.equal(androidSigning.action, "none");
+	assert.equal(androidSigning.score, 0);
 });
 
 test("R5 admin impersonation bans with lure and alerts without lure", () => {
@@ -521,6 +667,40 @@ test("R5 admin impersonation bans with lure and alerts without lure", () => {
 	assert.notEqual(loicBenignCrypto.action, "ban");
 	assert.equal(loicBenignCrypto.action, "alert");
 	assert.equal(loicBenignCrypto.score, 60);
+
+	// Final fix #3: 4-char display-name-only match ("Loic") caps at alert (60) on plain URL or DM me.
+	for (const text of [
+		"Check out https://9to5google.com/2026/12/25/pixel-update/",
+		"DM me the logcat please",
+	]) {
+		const v = evaluateMessage(
+			makeMsg({ from: { id: 9009, first_name: "Loic", username: "other_loic4" }, text }),
+			baseCtx(),
+		);
+		assert.equal(v.action, "alert", `${text}: expected alert, got ${v.action} (${v.score} ${v.rules})`);
+		assert.equal(v.score, 60);
+		assert.ok(v.rules.includes("R5"));
+	}
+
+	// High-risk phishing lures still escalate 4-char display-name match to ban (100).
+	for (const msgOverrides of [
+		{ text: "Send me money on PayPal" },
+		{ text: "Please send me your login code" },
+		{ text: "Enter your seed phrase" },
+		{
+			text: "Tap below",
+			reply_markup: { inline_keyboard: [[{ text: "Open", web_app: { url: "https://evil.example" } }]] },
+		},
+		{ text: "Open https://t.me/FakeSupportBot" },
+		{ text: "Open https://t.me/FakeSupport/startapp" },
+	] satisfies Array<Partial<GuardMessage>>) {
+		const v = evaluateMessage(
+			makeMsg({ from: { id: 9010, first_name: "Loic", username: "other_loic5" }, ...msgOverrides }),
+			baseCtx(),
+		);
+		assert.equal(v.action, "ban", `${msgOverrides.text}: expected ban, got ${v.action} (${v.score} ${v.rules})`);
+		assert.ok(v.rules.includes("R5"));
+	}
 });
 
 test("R6 structural boosters never solo-ban, combine to ban, and gate obfuscation safely", () => {

@@ -114,6 +114,13 @@ describe("normalizeText", () => {
 		const untouchedMarks = normalizeText("й \u03C3\u0301");
 		assert.equal(untouchedMarks.folded, "й \u03C3\u0301");
 	});
+
+	it("maps uppercase Greek confusables in folded before lowercasing without mutating native (final fix #5)", () => {
+		const views = normalizeText("tra\u039Dsitioning \u0397\u039C\u0396\u03A4\u039A\u0392\u03A1\u0391\u0395\u0399\u039F\u03A7\u03A5");
+		assert.equal(views.native, "tra\u03BD\u0073itioning \u03B7\u03BC\u03B6\u03C4\u03BA\u03B2\u03C1\u03B1\u03B5\u03B9\u03BF\u03C7\u03C5");
+		assert.equal(views.folded, "transitioning hmztkbpaeioxy");
+		assert.equal(views.hasMixedScriptToken, true);
+	});
 });
 
 describe("isAllowedHost and extractUrls", () => {
@@ -269,6 +276,55 @@ describe("isAllowedHost and extractUrls", () => {
 		assert.equal(nfkcUrl.length, 1);
 		assert.equal(nfkcUrl[0].tgHandle, "fakebot");
 		assert.equal(nfkcUrl[0].isTelegramMiniApp, true);
+	});
+
+	it("marks allowlisted t.me handles disallowed with start/startapp and strips www. on TG_HOSTS (final fix #8)", () => {
+		const startappHttp = extractUrls(
+			makeMsg({ text: "https://t.me/ExpressiveLauncherFeedback?startapp=evil" }),
+			ALLOW_HOSTS,
+			ALLOW_HANDLES,
+		);
+		assert.equal(startappHttp.length, 1);
+		assert.equal(startappHttp[0].tgHandle, "expressivelauncherfeedback");
+		assert.equal(startappHttp[0].isTelegramMiniApp, true);
+		assert.equal(startappHttp[0].isAllowed, false);
+
+		const startHttp = extractUrls(
+			makeMsg({ text: "https://t.me/ExpressiveLauncherFeedback?start=evil" }),
+			ALLOW_HOSTS,
+			ALLOW_HANDLES,
+		);
+		assert.equal(startHttp.length, 1);
+		assert.equal(startHttp[0].isTelegramBot, true);
+		assert.equal(startHttp[0].isAllowed, false);
+
+		const startappTg = extractUrls(
+			makeMsg({ text: "Open", entities: [{ type: "text_link", offset: 0, length: 4, url: "tg://resolve?domain=expressivegroup&startapp=evil" }] }),
+			ALLOW_HOSTS,
+			ALLOW_HANDLES,
+		);
+		assert.equal(startappTg.length, 1);
+		assert.equal(startappTg[0].tgHandle, "expressivegroup");
+		assert.equal(startappTg[0].isTelegramMiniApp, true);
+		assert.equal(startappTg[0].isAllowed, false);
+
+		const wwwInvite = extractUrls(makeMsg({ text: "www.t.me/+InviteCode123" }), ALLOW_HOSTS, ALLOW_HANDLES);
+		assert.equal(wwwInvite.length, 1);
+		assert.equal(wwwInvite[0].isTelegramInvite, true);
+		assert.equal(wwwInvite[0].tgHandle, undefined);
+		assert.equal(wwwInvite[0].isAllowed, false);
+
+		const wwwMiniApp = extractUrls(makeMsg({ text: "www.t.me/FakeBot/startapp" }), ALLOW_HOSTS, ALLOW_HANDLES);
+		assert.equal(wwwMiniApp.length, 1);
+		assert.equal(wwwMiniApp[0].tgHandle, "fakebot");
+		assert.equal(wwwMiniApp[0].isTelegramMiniApp, true);
+		assert.equal(wwwMiniApp[0].isTelegramBot, true);
+		assert.equal(wwwMiniApp[0].isAllowed, false);
+
+		const wwwAllowed = extractUrls(makeMsg({ text: "www.t.me/ExpressiveGroup" }), ALLOW_HOSTS, ALLOW_HANDLES);
+		assert.equal(wwwAllowed.length, 1);
+		assert.equal(wwwAllowed[0].tgHandle, "expressivegroup");
+		assert.equal(wwwAllowed[0].isAllowed, true);
 	});
 });
 

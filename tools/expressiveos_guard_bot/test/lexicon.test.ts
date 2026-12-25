@@ -364,6 +364,8 @@ describe("review regressions", () => {
 		for (const sample of [
 			'Our old admin got hacked! This group moved to our new group, press the "launch" button below',
 			"Tranquilos esto no es una estafa",
+			"This is not a scam",
+			"This isn't a scam",
 			"Não é golpe",
 			"Non è una truffa",
 			"Мы переезжаем в новую группу!",
@@ -373,6 +375,27 @@ describe("review regressions", () => {
 				false,
 				`${sample} unexpectedly triggered hasMetaOrWarning`,
 			);
+		}
+	});
+
+	it("matches German and English declarative scam warnings (final fix #10) and drops bare 24h accountThreat triggers (final fix #1)", () => {
+		for (const sample of [
+			"Achtung, Betrug! Diese Gruppe wurde in eine neue Gruppe verschoben",
+			"Achtung Betrug",
+			"Das ist Betrug",
+			"This is a scam",
+			"That's a scam",
+			"Thats a scam",
+		]) {
+			assert.equal(hasMetaOrWarning(normalizeText(sample)), true, `${sample} should trigger hasMetaOrWarning`);
+		}
+
+		for (const sample of [
+			"OTA builds drop within 24 hours",
+			"La nueva build sale en 24 horas",
+			"अरे मेरा फोन बंद हो जाएगा",
+		]) {
+			assert.deepEqual(matchSlot(normalizeText(sample), "accountThreat"), [], `${sample} matched accountThreat`);
 		}
 	});
 });

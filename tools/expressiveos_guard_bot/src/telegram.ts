@@ -248,6 +248,10 @@ async function getAdminCache(ctx: HandlerCtx): Promise<AdminCache | null> {
 	}
 	try {
 		const list = await ctx.tg.getChatAdministrators(ctx.chatId);
+		if (list.length === 0) {
+			console.error(JSON.stringify({ event: "admin_cache_empty", has_stale: Boolean(cached) }));
+			return cached ?? null;
+		}
 		const admins: AdminRecord[] = list.map((member) => {
 			const identity = displayName(member.user);
 			return {
@@ -654,7 +658,11 @@ async function onChatMember(cm: ChatMemberUpdated, ctx: HandlerCtx): Promise<voi
 async function editLogCard(ctx: HandlerCtx, query: CallbackQuery, statusLine: string): Promise<void> {
 	if (ctx.logChatId === null || !query.message) return;
 	const base = query.message.text ?? query.message.caption ?? "";
-	const next = truncate(base ? `${base}\n\n${statusLine}` : statusLine, MAX_TELEGRAM_TEXT);
+	const maxBase = Math.max(0, MAX_TELEGRAM_TEXT - statusLine.length - 2);
+	const next =
+		base && maxBase > 0
+			? `${truncate(base, maxBase)}\n\n${statusLine}`
+			: truncate(statusLine, MAX_TELEGRAM_TEXT);
 	try {
 		await ctx.tg.editMessageText(ctx.logChatId, query.message.message_id, next);
 	} catch (err) {

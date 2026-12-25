@@ -23,8 +23,8 @@ fail() {
 }
 # Reads JSON on stdin and prints one value: jget 'd.result.username'
 jget() { node -e 'let s="";process.stdin.on("data",c=>s+=c).on("end",()=>{let v;try{v=new Function("d","return "+process.argv[1])(JSON.parse(s))}catch{};console.log(v??"")})' "$1"; }
-# -4: the Mac's IPv6 route to Telegram can hang
-tg() { curl -4 -sS --max-time 30 "https://api.telegram.org/bot$TG_TOKEN/$1" "${@:2}"; }
+# -4: the Mac's IPv6 route to Telegram can hang; pass the bot token via stdin config so it stays off argv
+tg() { printf 'url = "https://api.telegram.org/bot%s/%s"\n' "$TG_TOKEN" "$1" | curl -4 -sS --max-time 30 --config - "${@:2}"; }
 
 command -v node >/dev/null || fail "Node.js is needed (brew install node)."
 command -v openssl >/dev/null || fail "openssl is needed."
@@ -89,7 +89,7 @@ else
 fi
 umask 077
 secrets=$(mktemp)
-trap 'rm -f "$secrets"' EXIT
+trap 'rm -f "$secrets"' EXIT INT TERM
 printf '{"TELEGRAM_BOT_TOKEN":"%s","TELEGRAM_WEBHOOK_SECRET":"%s"}\n' \
 	"$TG_TOKEN" "$TG_SECRET" >"$secrets"
 npx cf deploy --secrets-file "$secrets" --message "setup.sh"

@@ -236,6 +236,52 @@ describe("enforcement, edited messages, sender_chat, and error handling", () => 
 		}
 	}));
 
+	it("final fix #4: does not cache empty [] from getChatAdministrators and preserves stale cache / fails open", withWorld(async (world) => {
+		// Prime cache, expire it, return empty [] from getChatAdministrators -> stale cache preserved, admin exempt.
+		assert.equal((await world.send({ message: post(999, { text: "hello" }) }, "tg-secret", 53)).status, 200);
+		const cached = await getJSON<AdminCache>(world.bucket, "admin-cache.json");
+		assert.ok(cached && cached.admins.length > 0);
+		const staleTs = 1;
+		await putJSON(world.bucket, "admin-cache.json", { ...cached, fetchedAt: staleTs });
+		world.admins.clear();
+
+		const errors: string[] = [];
+		const origError = console.error;
+		console.error = (...args: unknown[]) => {
+			errors.push(args.map(String).join(" "));
+		};
+		try {
+			const adminMsg = post(999, { from: { id: ADMIN_ID, first_name: "Daryl", username: "denson9874" }, text: SCREENSHOT_SCAM });
+			assert.equal((await world.send({ message: adminMsg }, "tg-secret", 54)).status, 200);
+			assert.equal(world.tgCalls("banChatMember").length, 0);
+			const afterStale = await getJSON<AdminCache>(world.bucket, "admin-cache.json");
+			assert.equal(afterStale?.fetchedAt, staleTs);
+			assert.equal(afterStale?.admins.length, cached.admins.length);
+			assert.ok(errors.some((e) => e.includes("admin_cache_empty")));
+		} finally {
+			console.error = origError;
+		}
+
+		// Cold start with empty [] must not write admin-cache.json and must skip ban.
+		const cold = new World();
+		const coldErrors: string[] = [];
+		const origColdError = console.error;
+		console.error = (...args: unknown[]) => {
+			coldErrors.push(args.map(String).join(" "));
+		};
+		try {
+			cold.admins.clear();
+			const res = await cold.send({ message: post(999, { from: { id: 6667, first_name: "Unknown" }, text: SCREENSHOT_SCAM }) }, "tg-secret", 55);
+			assert.equal(res.status, 200);
+			assert.equal(cold.tgCalls("banChatMember").length, 0);
+			assert.equal(await getJSON<AdminCache>(cold.bucket, "admin-cache.json"), null);
+			assert.ok(coldErrors.some((e) => e.includes("admin_cache_empty")));
+		} finally {
+			console.error = origColdError;
+			cold.restore();
+		}
+	}));
+
 	it("Review Focus #4: retries cleanly after banChatMember 500 without duplicating recent-actions.json", withWorld(async (world) => {
 		const msg = post(999, { from: { id: 7171, first_name: "RetrySpam" }, text: SCREENSHOT_SCAM });
 		world.banStatus = 500;
@@ -412,6 +458,17 @@ describe("callback_query handling", () => {
 		assert.equal((await world.send(callbackQuery("gi:457", ADMIN_ID, { messageId: 104, id: "cb-gi" }), "tg-secret", 133)).status, 200);
 		assert.equal(world.tgCalls("editMessageText").length, 4);
 		assert.match(world.tgCalls("editMessageText")[3].body.text, /ignored/i);
+	}));
+
+	it("final fix #9: preserves trailing admin audit line when editing a 4096-char log card", withWorld(async (world) => {
+		const maxCard = "X".repeat(4096);
+		assert.equal(
+			(await world.send(callbackQuery("gi:458", ADMIN_ID, { messageId: 105, id: "cb-gi-long", text: maxCard }), "tg-secret", 134)).status,
+			200,
+		);
+		const editedText = world.tgCalls("editMessageText")[0]?.body.text as string;
+		assert.ok(editedText.length <= 4096, `expected <= 4096 chars, got ${editedText.length}`);
+		assert.match(editedText, /\n\nIgnored by Daryl \(.+ ET\)$/);
 	}));
 });
 

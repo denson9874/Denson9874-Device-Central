@@ -167,7 +167,6 @@ export const LOCALE_PACKS: readonly LocalePack[] = [
 			"account at risk",
 			"unauthorized login",
 			"final warning",
-			"within 24 hours",
 		],
 		seedPhrase: [
 			"seed phrase",
@@ -231,6 +230,9 @@ export const LOCALE_PACKS: readonly LocalePack[] = [
 		],
 		safetyWarning: [
 			"scam alert",
+			"this is a scam",
+			"that's a scam",
+			"thats a scam",
 			"phishing link",
 			"fake group",
 			"fake admin",
@@ -313,7 +315,6 @@ export const LOCALE_PACKS: readonly LocalePack[] = [
 			"será eliminada",
 			"será baneada",
 			"última advertencia",
-			"en 24 horas",
 		],
 		seedPhrase: [
 			"frase semilla",
@@ -431,7 +432,6 @@ export const LOCALE_PACKS: readonly LocalePack[] = [
 			"será bloqueada",
 			"será excluída",
 			"último aviso",
-			"em 24 horas",
 		],
 		seedPhrase: [
 			"frase semente",
@@ -543,7 +543,6 @@ export const LOCALE_PACKS: readonly LocalePack[] = [
 			"sera supprimé",
 			"sera bloqué",
 			"dernier avertissement",
-			"sous 24 heures",
 		],
 		seedPhrase: [
 			"phrase secrète",
@@ -658,7 +657,6 @@ export const LOCALE_PACKS: readonly LocalePack[] = [
 			"konto wird blockiert",
 			"account wird gesperrt",
 			"letzte warnung",
-			"innerhalb von 24 stunden",
 		],
 		seedPhrase: [
 			"seed-phrase",
@@ -700,6 +698,9 @@ export const LOCALE_PACKS: readonly LocalePack[] = [
 		],
 		safetyWarning: [
 			"betrugswarnung",
+			"das ist betrug",
+			"achtung, betrug",
+			"achtung betrug",
 			"fake gruppe",
 			"phishing-link",
 			"nicht klicken",
@@ -768,7 +769,6 @@ export const LOCALE_PACKS: readonly LocalePack[] = [
 			"verrà bloccato",
 			"verrà eliminato",
 			"ultimo avviso",
-			"entro 24 ore",
 		],
 		seedPhrase: [
 			"seed phrase",
@@ -883,7 +883,6 @@ export const LOCALE_PACKS: readonly LocalePack[] = [
 			"аккаунт будет удален",
 			"аккаунт будет заморожен",
 			"последнее предупреждение",
-			"в течение 24 часов",
 		],
 		seedPhrase: [
 			"сид-фраза",
@@ -995,7 +994,6 @@ export const LOCALE_PACKS: readonly LocalePack[] = [
 			"акаунт буде видалено",
 			"акаунт буде призупинено",
 			"останнє попередження",
-			"протягом 24 годин",
 		],
 		seedPhrase: [
 			"сід-фраза",
@@ -1108,7 +1106,6 @@ export const LOCALE_PACKS: readonly LocalePack[] = [
 			"hesabın kilitlenecek",
 			"hesabınız kilitlenecek",
 			"son uyarı",
-			"24 saat içinde",
 		],
 		seedPhrase: [
 			"kurtarma cümlesi",
@@ -1218,7 +1215,6 @@ export const LOCALE_PACKS: readonly LocalePack[] = [
 			"akan dihapus",
 			"akan ditangguhkan",
 			"peringatan terakhir",
-			"dalam 24 jam",
 		],
 		seedPhrase: [
 			"frasa pemulihan",
@@ -1324,7 +1320,6 @@ export const LOCALE_PACKS: readonly LocalePack[] = [
 			"سيتم إيقاف",
 			"سيتم حذف",
 			"تحذير أخير",
-			"خلال 24 ساعة",
 		],
 		seedPhrase: [
 			"عبارة الاسترداد",
@@ -1433,7 +1428,6 @@ export const LOCALE_PACKS: readonly LocalePack[] = [
 			"حذف خواهد شد",
 			"بن می‌شود",
 			"آخرین هشدار",
-			"تا ۲۴ ساعت",
 		],
 		seedPhrase: [
 			"عبارت بازیابی",
@@ -1540,10 +1534,10 @@ export const LOCALE_PACKS: readonly LocalePack[] = [
 		],
 		accountThreat: [
 			"बैन हो जाएगा",
-			"बंद हो जाएगा",
+			"अकाउंट बंद हो जाएगा",
+			"खाता बंद हो जाएगा",
 			"हटा दिया जाएगा",
 			"अंतिम चेतावनी",
-			"24 घंटे में",
 		],
 		seedPhrase: [
 			"सीड फ्रेज",
@@ -1657,7 +1651,6 @@ export const LOCALE_PACKS: readonly LocalePack[] = [
 			"将被删除",
 			"將被刪除",
 			"最后警告",
-			"24小时内",
 		],
 		seedPhrase: [
 			"助记词",
@@ -1765,7 +1758,6 @@ export const LOCALE_PACKS: readonly LocalePack[] = [
 			"sẽ bị xóa",
 			"sẽ bị cấm",
 			"cảnh báo cuối",
-			"trong 24 giờ",
 		],
 		seedPhrase: [
 			"cụm từ khôi phục",
