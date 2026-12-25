@@ -106,6 +106,14 @@ describe("normalizeText", () => {
 		const views = normalizeText("Press  the \n “Launch”\tbutton");
 		assert.equal(views.native, 'press the "launch" button');
 	});
+
+	it("strips combining diacritics on homoglyph-rewritten characters in folded while preserving untouched Cyrillic/Greek marks", () => {
+		const homoglyphAccented = normalizeText("tr\u0430\u0301nsition");
+		assert.equal(homoglyphAccented.folded, "transition");
+
+		const untouchedMarks = normalizeText("й \u03C3\u0301");
+		assert.equal(untouchedMarks.folded, "й \u03C3\u0301");
+	});
 });
 
 describe("isAllowedHost and extractUrls", () => {
@@ -194,6 +202,74 @@ describe("isAllowedHost and extractUrls", () => {
 		assert.equal(schemelessUrls[1].isShortener, true);
 		assert.equal(schemelessUrls[2].isWhatsApp, true);
 	});
+
+	it("parses <handle>.t.me subdomains without path-based handle bypass and rejects multi-label subdomains", () => {
+		const spoofedSub = extractUrls(makeMsg({ text: "https://evilbot.t.me/expressivegroup" }), ALLOW_HOSTS, ALLOW_HANDLES);
+		assert.equal(spoofedSub.length, 1);
+		assert.equal(spoofedSub[0].tgHandle, "evilbot");
+		assert.equal(spoofedSub[0].isAllowed, false);
+		assert.equal(spoofedSub[0].isTelegramBot, true);
+		assert.equal(spoofedSub[0].isTelegramMiniApp, true);
+
+		const startappSub = extractUrls(makeMsg({ text: "https://fakebot.t.me/startapp" }), ALLOW_HOSTS, ALLOW_HANDLES);
+		assert.equal(startappSub.length, 1);
+		assert.equal(startappSub[0].tgHandle, "fakebot");
+		assert.equal(startappSub[0].isTelegramBot, true);
+		assert.equal(startappSub[0].isTelegramMiniApp, true);
+		assert.equal(startappSub[0].isAllowed, false);
+
+		const bareSub = extractUrls(makeMsg({ text: "https://evilbot.t.me" }), ALLOW_HOSTS, ALLOW_HANDLES);
+		assert.equal(bareSub.length, 1);
+		assert.equal(bareSub[0].tgHandle, "evilbot");
+		assert.equal(bareSub[0].isTelegramBot, true);
+		assert.equal(bareSub[0].isTelegramMiniApp, false);
+		assert.equal(bareSub[0].isAllowed, false);
+
+		const allowedSub = extractUrls(makeMsg({ text: "https://expressivegroup.t.me/112" }), ALLOW_HOSTS, ALLOW_HANDLES);
+		assert.equal(allowedSub.length, 1);
+		assert.equal(allowedSub[0].tgHandle, "expressivegroup");
+		assert.equal(allowedSub[0].isTelegramBot, false);
+		assert.equal(allowedSub[0].isAllowed, true);
+
+		const multiSub = extractUrls(makeMsg({ text: "https://a.b.t.me/expressivegroup" }), ALLOW_HOSTS, ALLOW_HANDLES);
+		assert.equal(multiSub.length, 1);
+		assert.equal(multiSub[0].tgHandle, undefined);
+		assert.equal(multiSub[0].isAllowed, false);
+
+		const normSpoofBtn = normalizeMessage(
+			makeMsg({
+				reply_markup: { inline_keyboard: [[{ text: "Open", url: "https://evilbot.t.me/expressivegroup" }]] },
+			}),
+			ALLOW_HOSTS,
+			ALLOW_HANDLES,
+			ALLOW_CHANNELS,
+			ADMIN_BOTS,
+		);
+		assert.equal(normSpoofBtn.hasNonAllowlistedUrl, true);
+		assert.equal(normSpoofBtn.hasNonAllowlistedTelegramHandle, true);
+		assert.equal(normSpoofBtn.hasNonAllowlistedButton, true);
+	});
+
+	it("extracts URLs obfuscated with zero-width characters or NFKC math bold in text/caption", () => {
+		const zwDot = extractUrls(makeMsg({ text: "Join t\u200B.me/FakeBot/startapp" }), ALLOW_HOSTS, ALLOW_HANDLES);
+		assert.equal(zwDot.length, 1);
+		assert.equal(zwDot[0].host, "t.me");
+		assert.equal(zwDot[0].tgHandle, "fakebot");
+		assert.equal(zwDot[0].isTelegramBot, true);
+		assert.equal(zwDot[0].isTelegramMiniApp, true);
+		assert.equal(zwDot[0].isAllowed, false);
+
+		const zwTrail = extractUrls(makeMsg({ caption: "Open t.me/FakeBot\u200B" }), ALLOW_HOSTS, ALLOW_HANDLES);
+		assert.equal(zwTrail.length, 1);
+		assert.equal(zwTrail[0].path, "/FakeBot");
+		assert.equal(zwTrail[0].tgHandle, "fakebot");
+		assert.equal(zwTrail[0].isTelegramBot, true);
+
+		const nfkcUrl = extractUrls(makeMsg({ text: "Visit \uD835\uDC21\uD835\uDC2D\uD835\uDC2D\uD835\uDC29\uD835\uDC2C://t.me/FakeBot/startapp" }), ALLOW_HOSTS, ALLOW_HANDLES);
+		assert.equal(nfkcUrl.length, 1);
+		assert.equal(nfkcUrl[0].tgHandle, "fakebot");
+		assert.equal(nfkcUrl[0].isTelegramMiniApp, true);
+	});
 });
 
 describe("normalizeMessage", () => {
@@ -222,20 +298,33 @@ describe("normalizeMessage", () => {
 		assert.equal(norm.hasNonAllowlistedTelegramHandle, false);
 	});
 
-	it("flags non-allowlisted external_reply and exempts ALLOW_CHANNEL_IDS", () => {
+	it("flags non-allowlisted external_reply, extracts its link_preview_options.url, and exempts ALLOW_CHANNEL_IDS", () => {
 		const evilExt = makeMsg({
 			text: "Look at this",
-			external_reply: { chat: { id: -100999888777, type: "channel" }, message_id: 5 },
+			external_reply: {
+				chat: { id: -100999888777, type: "channel" },
+				message_id: 5,
+				link_preview_options: { url: "https://evil.xyz/phish" },
+			},
 		});
 		const normEvil = normalizeMessage(evilExt, ALLOW_HOSTS, ALLOW_HANDLES, ALLOW_CHANNELS, ADMIN_BOTS);
 		assert.equal(normEvil.hasNonAllowlistedExternalReply, true);
+		assert.equal(normEvil.hasNonAllowlistedUrl, true);
+		assert.equal(normEvil.urls.length, 1);
+		assert.equal(normEvil.urls[0].host, "evil.xyz");
 
 		const newsExt = makeMsg({
 			text: "Release notes",
-			external_reply: { origin: { type: "channel", chat: { id: NEWS_CHANNEL, type: "channel" } }, message_id: 12 },
+			external_reply: {
+				origin: { type: "channel", chat: { id: NEWS_CHANNEL, type: "channel" } },
+				message_id: 12,
+				link_preview_options: { url: "https://evil.xyz/promo" },
+			},
 		});
 		const normNews = normalizeMessage(newsExt, ALLOW_HOSTS, ALLOW_HANDLES, ALLOW_CHANNELS, ADMIN_BOTS);
 		assert.equal(normNews.hasNonAllowlistedExternalReply, false);
+		assert.equal(normNews.hasNonAllowlistedUrl, false);
+		assert.equal(normNews.urls.length, 0);
 	});
 
 	it("detects via_bot, button flags, handle flags, and folds sender display name", () => {

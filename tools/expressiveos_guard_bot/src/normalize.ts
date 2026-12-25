@@ -222,7 +222,7 @@ const TG_RESERVED_SEGMENTS = new Set([
 
 const HTTP_URL_RE = /https?:\/\/[^\s<>()]+(?:\([^\s<>()]*\)[^\s<>()]*)*/gi;
 const SCHEMELESS_URL_RE =
-	/(?:^|[\s(\[<"'])((?:t\.me|telegram\.me|telegram\.dog|wa\.me|chat\.whatsapp\.com|bit\.ly|tinyurl\.com|t\.co|is\.gd|cutt\.ly|rb\.gy|shorturl\.at|rebrand\.ly|tiny\.cc|ow\.ly|v\.gd|clck\.ru)\/[^\s<>()]+)/gi;
+	/(?:^|[\s(\[<"'])((?:[a-z0-9_-]+\.(?:t\.me|telegram\.me|telegram\.dog)(?:\/[^\s<>()]*)?|(?:t\.me|telegram\.me|telegram\.dog|wa\.me|chat\.whatsapp\.com|bit\.ly|tinyurl\.com|t\.co|is\.gd|cutt\.ly|rb\.gy|shorturl\.at|rebrand\.ly|tiny\.cc|ow\.ly|v\.gd|clck\.ru)\/[^\s<>()]+))/gi;
 
 const MATCH_TERM_CACHE = new Map<string, RegExp>();
 
@@ -239,8 +239,19 @@ function cleanBase(text: string): string {
 
 function foldHomoglyphs(text: string): string {
 	let out = "";
+	let skipCombining = false;
 	for (const ch of text) {
-		out += HOMOGLYPHS[ch] ?? ch;
+		if (skipCombining && /[\u0300-\u036F]/.test(ch)) {
+			continue;
+		}
+		const mapped = HOMOGLYPHS[ch];
+		if (mapped !== undefined) {
+			out += mapped;
+			skipCombining = true;
+		} else {
+			out += ch;
+			skipCombining = false;
+		}
 	}
 	return out;
 }
@@ -318,7 +329,7 @@ function parseCandidateUrl(
 	allowHosts: ReadonlySet<string>,
 	allowTgHandles: ReadonlySet<string>,
 ): { entry: ExtractedUrl; dedupeKey: string } | null {
-	const raw = rawCandidate.trim();
+	const raw = rawCandidate.replace(ZERO_WIDTH_RE, "").replace(/\u200C/g, "").normalize("NFKC").trim();
 	if (!raw) return null;
 
 	const hasScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(raw);
@@ -386,32 +397,57 @@ function parseCandidateUrl(
 	const path = parsed.pathname || "/";
 	const isShortener = isAllowedHost(host, SHORTENERS);
 	const isWhatsApp = isAllowedHost(host, WHATSAPP_HOSTS);
-	const isTgHost = isAllowedHost(host, TG_HOSTS);
+
+	let tgSubdomainHandle: string | undefined;
+	const isExactTgHost = TG_HOSTS.has(host);
+	if (!isExactTgHost) {
+		for (const tgRoot of TG_HOSTS) {
+			if (host.endsWith(`.${tgRoot}`)) {
+				const sub = host.slice(0, host.length - tgRoot.length - 1);
+				if (sub && !sub.includes(".")) {
+					tgSubdomainHandle = sub;
+				}
+				break;
+			}
+		}
+	}
 
 	let isTelegramInvite = false;
 	let isTelegramMiniApp = false;
 	let isTelegramBot = false;
 	let tgHandle: string | undefined;
 
-	if (isTgHost) {
+	if (isExactTgHost || tgSubdomainHandle !== undefined) {
 		const segs = path.split("/").filter(Boolean);
-		const first = segs[0] ?? "";
-		const firstLower = first.toLowerCase();
+		let restSegs: string[];
 
-		if (first.startsWith("+") || firstLower === "joinchat") {
-			isTelegramInvite = true;
-		} else {
-			let handleSeg = first;
-			let restSegs = segs.slice(1);
-			if (firstLower === "s" && segs[1]) {
-				handleSeg = segs[1];
-				restSegs = segs.slice(2);
-			}
-			const candidate = handleSeg.replace(/^@/, "").toLowerCase();
-			if (candidate && !TG_RESERVED_SEGMENTS.has(candidate) && /^[a-z][a-z0-9_]{2,31}$/.test(candidate)) {
+		if (tgSubdomainHandle !== undefined) {
+			const candidate = tgSubdomainHandle.toLowerCase();
+			if (!TG_RESERVED_SEGMENTS.has(candidate) && /^[a-z][a-z0-9_]{2,31}$/.test(candidate)) {
 				tgHandle = candidate;
 			}
+			restSegs = segs;
+		} else {
+			const first = segs[0] ?? "";
+			const firstLower = first.toLowerCase();
+			if (first.startsWith("+") || firstLower === "joinchat") {
+				isTelegramInvite = true;
+				restSegs = [];
+			} else {
+				let handleSeg = first;
+				restSegs = segs.slice(1);
+				if (firstLower === "s" && segs[1]) {
+					handleSeg = segs[1];
+					restSegs = segs.slice(2);
+				}
+				const candidate = handleSeg.replace(/^@/, "").toLowerCase();
+				if (candidate && !TG_RESERVED_SEGMENTS.has(candidate) && /^[a-z][a-z0-9_]{2,31}$/.test(candidate)) {
+					tgHandle = candidate;
+				}
+			}
+		}
 
+		if (!isTelegramInvite) {
 			const subLower = (restSegs[0] ?? "").toLowerCase();
 			const hasStart = parsed.searchParams.has("start");
 			const hasStartApp = parsed.searchParams.has("startapp");
@@ -464,21 +500,33 @@ function collectEntityUrls(text: string | undefined, entities: readonly Telegram
 function collectTextUrls(text: string | undefined): string[] {
 	if (!text) return [];
 	const out: string[] = [];
-	for (const match of text.matchAll(HTTP_URL_RE)) {
-		const cleaned = trimTrailingPunctuation(match[0]);
-		if (cleaned) out.push(cleaned);
-	}
-	for (const match of text.matchAll(SCHEMELESS_URL_RE)) {
-		const cleaned = trimTrailingPunctuation(match[1]);
-		if (cleaned) out.push(cleaned);
+	const cleanedText = text.replace(ZERO_WIDTH_RE, "").replace(/\u200C/g, "").normalize("NFKC");
+	for (const source of text === cleanedText ? [text] : [cleanedText, text]) {
+		for (const match of source.matchAll(HTTP_URL_RE)) {
+			const cleaned = trimTrailingPunctuation(match[0]);
+			if (cleaned) out.push(cleaned);
+		}
+		for (const match of source.matchAll(SCHEMELESS_URL_RE)) {
+			const cleaned = trimTrailingPunctuation(match[1]);
+			if (cleaned) out.push(cleaned);
+		}
 	}
 	return out;
+}
+
+function getExternalReplyChatId(msg: GuardMessage): number | undefined {
+	return (
+		msg.external_reply?.chat?.id ??
+		msg.external_reply?.origin?.chat?.id ??
+		msg.external_reply?.origin?.sender_chat?.id
+	);
 }
 
 export function extractUrls(
 	msg: GuardMessage,
 	allowHosts: ReadonlySet<string>,
 	allowTgHandles: ReadonlySet<string>,
+	allowChannelIds?: ReadonlySet<number>,
 ): ExtractedUrl[] {
 	const candidates: string[] = [];
 
@@ -495,6 +543,14 @@ export function extractUrls(
 
 	if (msg.link_preview_options?.url) {
 		candidates.push(msg.link_preview_options.url);
+	}
+
+	if (msg.external_reply?.link_preview_options?.url) {
+		const extChatId = getExternalReplyChatId(msg);
+		const isExemptExtChannel = extChatId !== undefined && Boolean(allowChannelIds?.has(extChatId));
+		if (!isExemptExtChannel) {
+			candidates.push(msg.external_reply.link_preview_options.url);
+		}
 	}
 
 	candidates.push(...collectTextUrls(msg.text));
@@ -520,7 +576,7 @@ export function normalizeMessage(
 ): NormalizedMessage {
 	const bodyText = [msg.text, msg.caption].filter((s): s is string => typeof s === "string" && s.length > 0).join("\n");
 	const views = normalizeText(bodyText);
-	const urls = extractUrls(msg, allowHosts, allowTgHandles);
+	const urls = extractUrls(msg, allowHosts, allowTgHandles, allowChannelIds);
 
 	const buttonTexts: string[] = [];
 	let hasButtonPayload = false;
@@ -555,10 +611,7 @@ export function normalizeMessage(
 
 	let hasNonAllowlistedExternalReply = false;
 	if (msg.external_reply) {
-		const extChatId =
-			msg.external_reply.chat?.id ??
-			msg.external_reply.origin?.chat?.id ??
-			msg.external_reply.origin?.sender_chat?.id;
+		const extChatId = getExternalReplyChatId(msg);
 		hasNonAllowlistedExternalReply = extChatId === undefined || !allowChannelIds.has(extChatId);
 	}
 
