@@ -71,7 +71,7 @@ mkdir -p "$(dirname "$VENV_DIR")" "$HOME/.local/bin"
 echo "[1/3] Installing The-PR-Agent/pr-agent@${PR_AGENT_TAG} into ${VENV_DIR}"
 uv venv --python 3.12 --allow-existing "$VENV_DIR"
 uv pip install --python "${VENV_DIR}/bin/python" \
-  "git+https://github.com/The-PR-Agent/pr-agent.git@${PR_AGENT_TAG}"
+  "pr-agent[github] @ git+https://github.com/The-PR-Agent/pr-agent.git@${PR_AGENT_TAG}"
 
 ln -sf "${SCRIPT_DIR}/eos-pr-review" "$HOME/.local/bin/eos-pr-review"
 chmod +x "${SCRIPT_DIR}/eos-pr-review" "${SCRIPT_DIR}/eos_pr_review.py"

@@ -774,6 +774,8 @@ def review_single_pr(
             )
             if proc.returncode != 0:
                 print(f"[error] `{cmd_name}` failed on {pr.url} (rc={proc.returncode})", file=sys.stderr)
+                if proc.stdout:
+                    print(proc.stdout[:2000], file=sys.stderr)
                 if proc.stderr:
                     print(proc.stderr[-1500:], file=sys.stderr)
                 rc = proc.returncode
@@ -983,7 +985,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             save_state(args.state_file, state)
         return rc
     finally:
-        if spawned and mlx_manager is not None and not args.keep_server:
+        if mlx_manager is not None and not args.keep_server:
             mlx_manager.stop()
 
 
