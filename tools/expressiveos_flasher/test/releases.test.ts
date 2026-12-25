@@ -158,8 +158,13 @@ describe("fetchVanillaReleases", () => {
 		});
 		const got = await fetchVanillaReleases("cheetah");
 		expect(asked).toEqual(["/api/releases/vanilla/cheetah"]);
-		expect(got.map((r) => r.name)).toEqual([vanilla]);
-		expect(fileUrl("cheetah", got[0], got[0].zip.file)).toBe(`/dl/vanilla/cheetah/${vanilla}-fastboot.zip`);
+		// Testers builds stay in the list (newest first): the page shows them only with ?testers
+		expect(got.map((r) => [r.name, r.channel])).toEqual([
+			[`${vanilla}-r2`, "testers"],
+			[vanilla, "release"],
+		]);
+		const rel = got.find((r) => r.channel === "release")!;
+		expect(fileUrl("cheetah", rel, rel.zip.file)).toBe(`/dl/vanilla/cheetah/${vanilla}-fastboot.zip`);
 	});
 
 	it("is empty, never an error, when the list is missing, broken or out of reach", async () => {

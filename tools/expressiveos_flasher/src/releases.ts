@@ -195,7 +195,8 @@ export async function fetchVanillaReleases(device: string, signal?: AbortSignal)
 		if (!res.ok) return [];
 		const { releases, skipped } = parseManifest(await res.json(), device, true);
 		if (skipped.length) console.warn("Vanilla builds left out of the list:", skipped);
-		return releases.filter((r) => r.channel === "release");
+		// Testers builds stay in the list: the page only shows them when opened with ?testers.
+		return releases;
 	} catch (e) {
 		if (signal?.aborted) throw e;
 		console.warn("The Vanilla build list didn't load:", e);
