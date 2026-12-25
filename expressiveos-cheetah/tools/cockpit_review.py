@@ -486,8 +486,40 @@ def run_deterministic_gates(
     return GateResult(passed=all_ok, checks=checks, changed_files=changed)
 
 
+def _collect_caller_context(repo: Path, raw_diff: str, changed_files: List[str], max_chars: int = 4_000) -> str:
+    """Gather bounded read-only call-site snippets for symbols touched in diff hunk headers."""
+    sym_re = re.compile(r"(?:function|def|class|const|let|var)\s+([A-Za-z_][A-Za-z0-9_]{3,})")
+    symbols: List[str] = []
+    for line in raw_diff.splitlines():
+        if line.startswith("@@"):
+            for m in sym_re.finditer(line):
+                name = m.group(1)
+                if name not in symbols:
+                    symbols.append(name)
+    if not symbols:
+        return ""
+    changed_set = set(changed_files)
+    sections: List[str] = []
+    total = 0
+    for sym in symbols[:5]:
+        res = _git(repo, "grep", "-n", "-C", "3", "--fixed-strings", sym, timeout=10)
+        if res.returncode != 0 or not res.stdout.strip():
+            continue
+        # Prioritize call sites outside the diff's own files first, plus relevant references
+        lines = [ln for ln in res.stdout.splitlines() if not any(ln.startswith(cf + ":") or ln.startswith(cf + "-") for cf in changed_set)]
+        if not lines:
+            continue
+        snippet = "\n".join(lines[:40])
+        block = f"### Callers of `{sym}`\n```\n{snippet}\n```"
+        if total + len(block) > max_chars:
+            break
+        sections.append(block)
+        total += len(block)
+    return "\n\n".join(sections)
+
+
 def _build_diff_packet(repo: Path, base_ref: str, branch: str, head_sha: str, gate: GateResult) -> Tuple[str, bool]:
-    log_res = _git(repo, "log", "--oneline", f"{base_ref}..HEAD")
+    log_res = _git(repo, "log", "--format=%h %s%n%b", "-n", "20", f"{base_ref}..HEAD")
     stat_res = _git(repo, "diff", "--stat", f"{base_ref}...HEAD")
     diff_res = _git(repo, "diff", f"{base_ref}...HEAD", timeout=45)
     raw_diff = diff_res.stdout
@@ -499,6 +531,8 @@ def _build_diff_packet(repo: Path, base_ref: str, branch: str, head_sha: str, ga
             + f"\n\n... [DIFF TRUNCATED AT {max_chars} CHARS — INSPECT REMAINING CHANGED FILES DIRECTLY ON DISK IN {repo}] ...\n"
         )
 
+    caller_ctx = _collect_caller_context(repo, raw_diff, gate.changed_files)
+    caller_block = f"\n## Caller Context (Read-Only `git grep`)\n{caller_ctx}\n" if caller_ctx else ""
     gate_lines = "\n".join(
         f"- [{'PASS' if c['passed'] else 'FAIL'}] {c['name']}: {c['detail']}" for c in gate.checks
     )
@@ -508,9 +542,10 @@ def _build_diff_packet(repo: Path, base_ref: str, branch: str, head_sha: str, ga
         f"- **Branch:** `{branch}` (base `{base_ref}`, HEAD `{head_sha}`)\n"
         f"- **Changed files ({len(gate.changed_files)}):** {', '.join(gate.changed_files) or 'none'}\n\n"
         f"## Deterministic Pre-Gate Results\n{gate_lines}\n\n"
-        f"## Commits\n```\n{log_res.stdout.strip()}\n```\n\n"
+        f"## Commits\n```\n{log_res.stdout.strip()[:4000]}\n```\n\n"
         f"## Diff Stat\n```\n{stat_res.stdout.strip()}\n```\n\n"
         f"## Unified Diff\n```diff\n{raw_diff}\n```\n"
+        f"{caller_block}"
     )
     return text, truncated
 
