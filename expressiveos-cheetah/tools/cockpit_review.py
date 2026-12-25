@@ -200,13 +200,6 @@ def _run_mlx_eval(
                 packet_text[:MLX_MAX_PACKET_CHARS]
                 + f"\n\n... [PACKET TRUNCATED FOR LOCAL MLX CONTEXT AT {MLX_MAX_PACKET_CHARS} CHARS] ...\n"
             )
-        base_url, proc = _ensure_mlx_server(
-            host=host,
-            port=port,
-            model=model,
-            server_bin=server_bin,
-            startup_timeout=min(90, max(15, timeout_sec)),
-        )
         payload = {
             "model": model,
             "temperature": 0.1,
@@ -224,14 +217,36 @@ def _run_mlx_eval(
                 },
             ],
         }
-        req = urllib.request.Request(
-            f"{base_url}/chat/completions",
-            data=json.dumps(payload).encode("utf-8"),
-            headers={"Content-Type": "application/json", "Authorization": "Bearer mlx-local"},
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
-            body = json.loads(resp.read().decode("utf-8"))
+        body = None
+        last_exc: Optional[Exception] = None
+        for attempt in range(3):
+            base_url, spawned = _ensure_mlx_server(
+                host=host,
+                port=port,
+                model=model,
+                server_bin=server_bin,
+                startup_timeout=min(90, max(15, timeout_sec)),
+            )
+            if spawned is not None:
+                proc = spawned
+            req = urllib.request.Request(
+                f"{base_url}/chat/completions",
+                data=json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json", "Authorization": "Bearer mlx-local"},
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+                    body = json.loads(resp.read().decode("utf-8"))
+                break
+            except (urllib.error.URLError, ConnectionResetError, TimeoutError, OSError) as exc:
+                last_exc = exc
+                if attempt < 2 and proc is None:
+                    time.sleep(2.0)
+                    continue
+                raise
+        if body is None:
+            raise RuntimeError(f"MLX request failed: {last_exc}")
         choices = body.get("choices") or []
         if not choices or not isinstance(choices[0], dict):
             raise ValueError(f"Unexpected MLX response payload: {body!r}")
