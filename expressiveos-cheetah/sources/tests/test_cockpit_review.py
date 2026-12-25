@@ -393,6 +393,46 @@ class TestCockpitReview(unittest.TestCase):
         self.assertIn("FROZEN AS-IS", cr.ADVERSARIAL_SYSTEM_PROMPT)
         self.assertIn("NEW addition or tuning", cr.ADVERSARIAL_SYSTEM_PROMPT)
 
+    def test_select_system_prompt_scopes_host_tooling_away_from_rom_invariants(self):
+        host_files = [
+            ".github/workflows/kit-tests.yml",
+            "docs/superpowers/specs/design.md",
+            "tools/expressiveos_guard_bot/src/rules.ts",
+            "tools/expressiveos_guard_bot/package-lock.json",
+        ]
+        prompt = cr.select_system_prompt(host_files)
+        self.assertEqual(prompt, cr.HOST_TOOLING_SYSTEM_PROMPT)
+        self.assertNotIn("Play Integrity", prompt)
+        self.assertNotIn("keybox", prompt)
+        self.assertNotIn("RKP", prompt)
+
+        rom_files = ["tools/helper.py", "frameworks/base/services/core/java/Foo.java"]
+        self.assertEqual(cr.select_system_prompt(rom_files), cr.ADVERSARIAL_SYSTEM_PROMPT)
+        self.assertEqual(cr.select_system_prompt([]), cr.ADVERSARIAL_SYSTEM_PROMPT)
+
+    def test_build_diff_packet_prioritizes_runtime_code_and_omits_lockfile_hunks(self):
+        repo = _make_feature_repo(self.td)
+        (repo / "docs").mkdir()
+        (repo / "docs" / "notes.md").write_text("# Doc\n" + ("doc line\n" * 50), encoding="utf-8")
+        (repo / "tools" / "bot" / "src").mkdir(parents=True)
+        (repo / "tools" / "bot" / "src" / "main.ts").write_text("export const ok = true;\n", encoding="utf-8")
+        (repo / "tools" / "bot" / "package-lock.json").write_text('{"lockfileVersion": 3}\n', encoding="utf-8")
+        (repo / "tools" / "bot" / "test").mkdir(parents=True)
+        (repo / "tools" / "bot" / "test" / "main.test.ts").write_text("export const t = 1;\n", encoding="utf-8")
+        _git(repo, "add", ".")
+        _git(repo, "commit", "-m", "mixed files")
+
+        gate = cr.run_deterministic_gates(repo, base_ref="main", cockpit_root=self.cockpit_root)
+        packet, _ = cr._build_diff_packet(repo, "main", "fix/crash-guard", _git(repo, "rev-parse", "HEAD"), gate)
+        idx_code = packet.index("diff --git a/tools/bot/src/main.ts")
+        idx_test = packet.index("diff --git a/tools/bot/test/main.test.ts")
+        idx_doc = packet.index("diff --git a/docs/notes.md")
+        self.assertLess(idx_code, idx_test)
+        self.assertLess(idx_test, idx_doc)
+        self.assertNotIn("diff --git a/tools/bot/package-lock.json", packet)
+        self.assertIn("lockfile diff omitted", packet)
+        self.assertEqual(cr._extract_packet_changed_files(packet), gate.changed_files)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -53,9 +53,80 @@ Your human partner relies on your verdict in plain English rather than reading r
 Standing project invariants you MUST enforce:
 1. ZERO CRASHES ON DELIVERY: Flag as a BLOCKER (`verdict: "NO-GO"`) any unguarded null dereference, `system_server` recursion (e.g. `ComputerEngine` re-entrancy), `framework-res` private resource ID shift before public/prebuilt-referenced resources, R8 `ClassLoaderFilter` plugin descriptor mutation, missing `privapp-permissions` entry for privileged permissions, SELinux `neverallow` risk, kernel vs vendor module ABI mismatch, or shell/Python command lacking timeout/error handling.
 2. EXISTING INTEGRITY / SPOOFING / ROOT FEATURES FROZEN AS-IS: Keep existing built-in Tricky Store, Play Integrity Fix, spoofing UI, and WildKernels BakaSU + Stock boot choice (`EOS_KSU=wild`) in place as-is (do NOT flag untouched existing features or ask to remove them). Flag as a BLOCKER (`verdict: "NO-GO"`) any NEW addition or tuning of Play Integrity / RKP attestation-bypass or keybox-fetching logic.
-3. PLAIN ENGLISH FOR OWNER: Write `plain_summary` (1-2 clear sentences explaining what user/developer problem this fixes without code jargon) and `blast_radius` (which tool, app, or Android partition is affected and what could go wrong if broken).
-4. Return ONLY valid JSON matching the requested schema (`verdict`, `plain_summary`, `blast_radius`, `blockers`, `risks`). If `blockers` is non-empty, `verdict` MUST be `"NO-GO"`.
+3. EVIDENCE REQUIRED: Only report a BLOCKER when you can quote a concrete defect from the diff itself (`file` + line/symbol). Never invent a blocker that is not present in the shown diff lines, and do not reject code solely for being new or large.
+4. PLAIN ENGLISH FOR OWNER: Write `plain_summary` (1-2 clear sentences explaining what user/developer problem this fixes without code jargon) and `blast_radius` (which tool, app, or Android partition is affected and what could go wrong if broken).
+5. Return ONLY valid JSON matching the requested schema (`verdict`, `plain_summary`, `blast_radius`, `blockers`, `risks`). If `blockers` is non-empty, `verdict` MUST be `"NO-GO"`.
 """
+
+HOST_TOOLING_SYSTEM_PROMPT = """You are an independent, practical code reviewer for ExpressiveOS host tooling, bots, web apps, and CI scripts.
+Your human partner relies on your verdict in plain English rather than reading raw diffs himself.
+
+Review criteria (evaluate ONLY what appears in the diff below):
+1. Flag as a BLOCKER (`verdict: "NO-GO"`) ONLY concrete defects you can cite directly from the diff (`file` + symbol/line): crashes, unhandled exceptions that break normal flow, hardcoded secrets/tokens or secret leakage, auth/permission bypasses, injection bugs, or missing timeouts on network/subprocess calls.
+2. Do NOT reject a diff simply for adding a new feature or file, and do NOT invent blockers outside the diff. Remember tests may live in separate files omitted from the packet; passing deterministic checks are listed in the packet header.
+3. Write `plain_summary` (1-2 clear sentences explaining what changed without jargon) and `blast_radius` (which CLI tool, bot, worker, or workflow is affected).
+4. Return ONLY valid JSON matching the requested schema (`verdict`, `plain_summary`, `blast_radius`, `blockers`, `risks`). If no concrete defect exists in the diff, return `"verdict": "GO"` with `"blockers": []`. If `blockers` is non-empty, `verdict` MUST be `"NO-GO"`.
+"""
+
+_HOST_TOOLING_PREFIXES = (
+    "tools/",
+    "docs/",
+    ".github/",
+    "expressiveos-cheetah/tools/",
+    "expressiveos-cheetah/sources/",
+)
+_HOST_TOOLING_ROOT_EXTS = (".md", ".yml", ".yaml", ".json", ".toml", ".gitignore")
+_ANDROID_PATH_MARKERS = (
+    "frameworks/",
+    "packages/",
+    "device/",
+    "vendor/",
+    "hardware/",
+    "sepolicy/",
+    "android.bp",
+    "android.mk",
+    "privapp-permissions",
+)
+_LOCKFILE_NAMES = ("package-lock.json", "yarn.lock", "pnpm-lock.yaml", "cargo.lock", "poetry.lock", "uv.lock")
+
+
+def select_system_prompt(changed_files: List[str]) -> str:
+    """Use host-tooling prompt for pure tools/bots/docs/CI diffs; Android prompt otherwise."""
+    if not changed_files:
+        return ADVERSARIAL_SYSTEM_PROMPT
+    for path in changed_files:
+        low = path.strip().lower().replace("\\", "/")
+        if not low:
+            continue
+        if any(m in low for m in _ANDROID_PATH_MARKERS) or low.endswith(".te"):
+            return ADVERSARIAL_SYSTEM_PROMPT
+        is_host_prefix = low.startswith(_HOST_TOOLING_PREFIXES)
+        is_root_meta = "/" not in low and (low in (".gitignore", ".pr_agent.toml") or low.endswith(_HOST_TOOLING_ROOT_EXTS))
+        if not (is_host_prefix or is_root_meta):
+            return ADVERSARIAL_SYSTEM_PROMPT
+    return HOST_TOOLING_SYSTEM_PROMPT
+
+
+def _extract_packet_changed_files(packet_text: str) -> List[str]:
+    m = re.search(r"^- \*\*Changed files \(\d+\):\*\*\s*(.+)$", packet_text, re.MULTILINE)
+    if not m:
+        return []
+    raw = m.group(1).strip()
+    if not raw or raw.lower() == "none":
+        return []
+    return [part.strip() for part in raw.split(",") if part.strip()]
+
+
+def _diff_priority_key(path: str) -> Tuple[int, str]:
+    low = path.lower().replace("\\", "/")
+    name = low.rsplit("/", 1)[-1]
+    if name in _LOCKFILE_NAMES or low.endswith(".lock"):
+        return (4, path)
+    if low.startswith("docs/") or low.endswith(".md"):
+        return (3, path)
+    if "/test/" in f"/{low}" or "/tests/" in f"/{low}" or ".test." in name or name.startswith("test_"):
+        return (2, path)
+    return (0, path)
 
 
 @dataclass
@@ -195,6 +266,7 @@ def _run_mlx_eval(
     proc: Optional[subprocess.Popen[str]] = None
     try:
         packet_text = packet_path.read_text(encoding="utf-8")
+        system_prompt = select_system_prompt(_extract_packet_changed_files(packet_text))
         if len(packet_text) > MLX_MAX_PACKET_CHARS:
             packet_text = (
                 packet_text[:MLX_MAX_PACKET_CHARS]
@@ -205,7 +277,7 @@ def _run_mlx_eval(
             "temperature": 0.1,
             "max_tokens": 1024,
             "messages": [
-                {"role": "system", "content": ADVERSARIAL_SYSTEM_PROMPT},
+                {"role": "system", "content": system_prompt},
                 {
                     "role": "user",
                     "content": (
@@ -521,8 +593,24 @@ def _collect_caller_context(repo: Path, raw_diff: str, changed_files: List[str],
 def _build_diff_packet(repo: Path, base_ref: str, branch: str, head_sha: str, gate: GateResult) -> Tuple[str, bool]:
     log_res = _git(repo, "log", "--format=%h %s%n%b", "-n", "20", f"{base_ref}..HEAD")
     stat_res = _git(repo, "diff", "--stat", f"{base_ref}...HEAD")
-    diff_res = _git(repo, "diff", f"{base_ref}...HEAD", timeout=45)
-    raw_diff = diff_res.stdout
+    diff_chunks: List[str] = []
+    lock_files = [f for f in gate.changed_files if _diff_priority_key(f)[0] == 4]
+    non_lock_files = [f for f in gate.changed_files if _diff_priority_key(f)[0] < 4]
+    if non_lock_files:
+        for bucket in (0, 2, 3):
+            bucket_files = [f for f in non_lock_files if _diff_priority_key(f)[0] == bucket]
+            if bucket_files:
+                chunk = _git(repo, "diff", f"{base_ref}...HEAD", "--", *bucket_files, timeout=45).stdout
+                if chunk:
+                    diff_chunks.append(chunk)
+        raw_diff = "".join(diff_chunks)
+    elif not gate.changed_files:
+        diff_res = _git(repo, "diff", f"{base_ref}...HEAD", timeout=45)
+        raw_diff = diff_res.stdout
+    else:
+        raw_diff = ""
+    if lock_files:
+        raw_diff = (raw_diff + "\n" if raw_diff else "") + f"# [lockfile diff omitted: {', '.join(lock_files)}]\n"
     max_chars = 240_000
     truncated = len(raw_diff) > max_chars
     if truncated:
