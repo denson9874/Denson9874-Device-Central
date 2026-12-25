@@ -37,10 +37,11 @@ export interface Verdict {
 }
 
 const CJK_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
+const LATIN_RE = /\p{Script=Latin}/u;
 
-// Excludes emoji joiner (\u200D) and variation selectors (\uFE00-\uFE0F) unless \u200D touches ASCII letters/digits.
+// Excludes emoji joiner (\u200D), variation selectors (\uFE00-\uFE0F), and routine LTR/RTL marks (\u200E/\u200F).
 const NON_EMOJI_OBFUSCATOR_RE =
-	/[\u200B\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF\u00AD\u034F\u061C\u180E]/;
+	/[\u200B\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF\u00AD\u034F\u061C\u180E]/;
 const LATIN_ZWNJ_RE = /[a-zA-Z0-9]\u200C|\u200C[a-zA-Z0-9]/;
 const LATIN_ZWJ_RE = /[a-zA-Z0-9]\u200D|\u200D[a-zA-Z0-9]/;
 
@@ -48,26 +49,41 @@ const CLICKFIX_TRIGGER_RE = /(?<![\p{L}\p{N}])(?:win|windows)\s*\+\s*r(?![\p{L}\
 const CLICKFIX_EXEC_RE =
 	/(?<![\p{L}\p{N}])(?:ctrl\s*\+\s*v|powershell|mshta|cmd\.exe|iex|irm)(?![\p{L}\p{N}])/iu;
 
+const REAL_IS_CLOSING_RE =
+	/(?<![\p{L}\p{N}])(?:is|are|was)\s+closing(?!\s+in(?![\p{L}\p{N}]))(?:\s+(?:down|soon|permanently|today|tonight|tomorrow)|(?=\s*[.,!]|$))/iu;
 const EXTRA_EN_MIGRATION_RE =
-	/(?<![\p{L}\p{N}])(?:is|are|has|have|was)\s+(?:moving|moved|migrating|migrated|transitioning|transitioned|relocating|relocated|closing)(?![\p{L}\p{N}])/iu;
+	/(?<![\p{L}\p{N}])(?:(?:is|are|has|have|was)\s+(?:moving|moved|migrating|migrated|transitioning|transitioned|relocating|relocated)\s+(?:to|into|over\s+to))(?![\p{L}\p{N}])/iu;
+const EXTRA_EN_BARE_MIGRATION_RE =
+	/(?<![\p{L}\p{N}])(?:is|are|has|have|was)\s+(?:moving|moved|migrating|migrated|transitioning|transitioned|relocating|relocated)(?![\p{L}\p{N}])/iu;
 const EXTRA_VERIFICATION_RE =
 	/(?<![\p{L}\p{N}])(?:verify\s+(?:you\s+are|you're|that\s+you\s+are|i'm|i\s+am)\s+(?:a\s+)?human|safeguard(?:\s*[:\-]\s*verify|\s+bot|\s+verification))(?![\p{L}\p{N}])/iu;
 const EXTRA_CODE_PHISH_RE =
 	/(?<![\p{L}\p{N}])(?:5[-\s]?digit\s+(?:telegram\s+)?(?:login\s+)?code|session\s+string|2fa\s+password|cloud\s+password)(?![\p{L}\p{N}])/iu;
+const EXTRA_REQUEST_VERB_RE =
+	/(?<![\p{L}\p{N}])(?:type\s+your|reply\s+with(?:\s+(?:the|your))?)(?![\p{L}\p{N}])/iu;
 const EXTRA_INVESTMENT_RE =
 	/(?<![\p{L}\p{N}])(?:daily\s+return|double\s+your|crypto\s+signals?|airdrop\s+claim)(?![\p{L}\p{N}])/iu;
+const EXTRA_CODE_META_RE =
+	/^(?:why\s+(?:does|did|is|are|do|would)|how\s+(?:do|does|can|to)\s+(?:i|we|you)|what\s+is\s+)/iu;
 
 const ROI_RE =
-	/[\$\u20AC\u00A3\u00A5\u20B9]\s*\d[\d,.]*\s*(?:->|\u2192|=>|to)\s*[\$\u20AC\u00A3\u00A5\u20B9]\s*\d|(?<![\p{L}\p{N}])(?:[2-9]\d?x|100%)(?![\p{L}\p{N}])/iu;
+	/[\$\u20AC\u00A3\u00A5\u20B9]\s*\d[\d,.]*\s*(?:->|\u2192|=>|to)\s*[\$\u20AC\u00A3\u00A5\u20B9]\s*\d|(?<![\p{L}\p{N}])(?:[2-9]\d?x\s+(?:profit|returns?|daily|roi|gains?)|100%\s+(?:guaranteed|profit|returns?|roi|gains?)|(?:guaranteed|daily|profit|returns?|roi)\s+100%|(?:profit|returns?|roi|gains?)\s+(?:of\s+)?[2-9]\d{0,2}%|\d{3,}%\s+(?:profit|returns?|roi|gains?))(?![\p{L}\p{N}])/iu;
 
-const PAYMENT_LURE_RE =
-	/(?<![\p{L}\p{N}])(?:paypal|venmo|cashapp|cash\s+app|zelle|crypto|bitcoin|btc|eth|usdt|wire\s+transfer|gift\s+card|send\s+(?:money|funds|payment)|pay\s+me)(?![\p{L}\p{N}])/iu;
+const R5_PAYMENT_LURE_RE =
+	/(?<![\p{L}\p{N}])(?:paypal|venmo|cashapp|cash\s+app|zelle|bitcoin|btc|eth|wire\s+transfer|gift\s+card|send\s+(?:money|funds|payment)|pay\s+me)(?![\p{L}\p{N}])/iu;
 
-const NEGATION_PREFIX_RE =
-	/(?<![\p{L}\p{N}])(?:don't|do\s+not|dont|never|not\s+to|shouldn't|should\s+not|mustn't|must\s+not|avoid|stop)(?:\s+ever)?\s+$/iu;
+const NEUTRAL_R5_CODE_TERMS = new Set(["2fa", "otp"]);
+
+const SPACE_NEGATION_PREFIX_RE =
+	/(?<![\p{L}\p{N}])(?:(?:don't|do\s+not|dont|never|not\s+to|shouldn't|should\s+not|mustn't|must\s+not|avoid|stop)(?:\s+ever)?|não|nao|nunca|ne|niemals|nie|nicht|non|никогда\s+не|не|asla|jangan|لا|هرگز|đừng|dung|không|khong|मत|न|no(?=\s+(?:compart|env[ií]|ingres|mand|reenv|introduz|proporcion|entreg|dig)))\s+(?:(?:[\p{L}'-]+\s+){1,3}(?:or|nor|ou|o|oder|или)\s+)?$/iu;
+const DIRECT_NEGATION_PREFIX_RE = /(?:n'|不要|请勿|請勿|别|別|切勿|勿)$/iu;
+const NEGATION_POSTFIX_RE =
+	/^\s*(?:niemals|nie|nicht|jamais|nunca|never|paylaşmayın|paylasmayin|न\s*करें|मत\s*करो|मत\s*करना)(?![\p{L}\p{N}])/iu;
+const CLAUSE_PUNCT_RE = /[.!?;:,。！？；：،؛؟]/;
 
 const MIN_GROUP_REF_LEN = 5;
 const MIN_ADMIN_MATCH_LEN = 4;
+const MAX_CODE_CLAUSE_GAP = 60;
 
 function hasRealObfuscation(views: TextViews): boolean {
 	return (
@@ -78,10 +94,40 @@ function hasRealObfuscation(views: TextViews): boolean {
 	);
 }
 
-function matchesTermInViews(views: TextViews, term: string): boolean {
+interface Span {
+	start: number;
+	end: number;
+}
+
+function buildTermRegex(term: string, isCjk: boolean, latinBoundary = false): RegExp {
+	const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+");
+	if (isCjk) {
+		return new RegExp(escaped, "giu");
+	}
+	if (latinBoundary) {
+		const startBoundary = /^[\p{L}\p{N}\p{M}]/u.test(term) ? "(?<![\\p{Script=Latin}\\p{N}\\p{M}])" : "";
+		const endBoundary = /[\p{L}\p{N}\p{M}]$/u.test(term) ? "(?![\\p{Script=Latin}\\p{N}\\p{M}])" : "";
+		return new RegExp(`${startBoundary}${escaped}${endBoundary}`, "giu");
+	}
+	const startBoundary = /^[\p{L}\p{N}\p{M}]/u.test(term) ? "(?<![\\p{L}\\p{N}\\p{M}])" : "";
+	const endBoundary = /[\p{L}\p{N}\p{M}]$/u.test(term) ? "(?![\\p{L}\\p{N}\\p{M}])" : "";
+	return new RegExp(`${startBoundary}${escaped}${endBoundary}`, "giu");
+}
+
+function matchesTermInViews(views: TextViews, term: string, allowScriptTransition = false): boolean {
 	const tv = normalizeText(term);
 	if (!tv.native) return false;
 	const cjk = CJK_RE.test(tv.native);
+	const latinBoundary = allowScriptTransition && !cjk && LATIN_RE.test(tv.native);
+	if (latinBoundary) {
+		return (
+			buildTermRegex(tv.native, false, true).test(views.native) ||
+			(views.nativeZwnjSpaced !== views.native &&
+				buildTermRegex(tv.nativeZwnjSpaced, false, true).test(views.nativeZwnjSpaced)) ||
+			(views.latinFolded !== views.native && buildTermRegex(tv.latinFolded, false, true).test(views.latinFolded)) ||
+			buildTermRegex(tv.folded, false, true).test(views.folded)
+		);
+	}
 	return (
 		matchTerm(views.native, tv.native, cjk) ||
 		(views.nativeZwnjSpaced !== views.native && matchTerm(views.nativeZwnjSpaced, tv.nativeZwnjSpaced, cjk)) ||
@@ -92,52 +138,104 @@ function matchesTermInViews(views: TextViews, term: string): boolean {
 
 function hasExactGroupRef(views: TextViews, groupTitle: string, groupUsername?: string): boolean {
 	const titleViews = normalizeText(groupTitle);
-	if (titleViews.folded.length >= MIN_GROUP_REF_LEN && matchesTermInViews(views, groupTitle)) {
+	if (titleViews.folded.length >= MIN_GROUP_REF_LEN && matchesTermInViews(views, groupTitle, true)) {
 		return true;
 	}
 	const cleanUser = groupUsername?.trim().replace(/^@+/, "");
 	if (cleanUser) {
 		const userViews = normalizeText(cleanUser);
-		if (userViews.folded.length >= MIN_GROUP_REF_LEN && matchesTermInViews(views, `@${cleanUser}`)) {
+		if (userViews.folded.length >= MIN_GROUP_REF_LEN && matchesTermInViews(views, `@${cleanUser}`, true)) {
 			return true;
 		}
 	}
 	return false;
 }
 
-function hasUnnegatedRequestVerb(views: TextViews): boolean {
-	const matches = matchSlot(views, "requestVerb");
-	if (matches.length === 0) return false;
+function isNegatedHit(text: string, start: number, end: number): boolean {
+	const prefix = text.slice(Math.max(0, start - 48), start);
+	if (SPACE_NEGATION_PREFIX_RE.test(prefix) || DIRECT_NEGATION_PREFIX_RE.test(prefix)) {
+		return true;
+	}
+	const postfix = text.slice(end, end + 24);
+	return NEGATION_POSTFIX_RE.test(postfix);
+}
 
-	for (const m of matches) {
-		const tv = normalizeText(m.term);
-		const isCjk = CJK_RE.test(tv.native);
-		const pairs: ReadonlyArray<[string, string]> =
-			tv.native !== tv.folded || views.native !== views.folded
-				? [
-						[views.native, tv.native],
-						[views.folded, tv.folded],
-					]
-				: [[views.native, tv.native]];
+function hasNearbyUnnegatedCodeRequest(views: TextViews): boolean {
+	const requestMatches = matchSlot(views, "requestVerb");
+	const nounMatches = matchSlot(views, "codePhishNoun");
+	if (requestMatches.length === 0 && !EXTRA_REQUEST_VERB_RE.test(views.folded)) return false;
+	if (nounMatches.length === 0 && !EXTRA_CODE_PHISH_RE.test(views.folded)) return false;
 
-		let sawOccurrence = false;
-		for (const [text, term] of pairs) {
+	// Evaluate "folded" first so EXTRA_* regexes are never skipped when views.native === views.folded.
+	const viewKeys: ReadonlyArray<"folded" | "native" | "nativeZwnjSpaced" | "latinFolded"> = [
+		"folded",
+		"native",
+		"nativeZwnjSpaced",
+		"latinFolded",
+	];
+	const seenTexts = new Set<string>();
+
+	for (const key of viewKeys) {
+		const text = views[key];
+		if (!text || seenTexts.has(text)) continue;
+		seenTexts.add(text);
+
+		const verbSpans: Span[] = [];
+		for (const m of requestMatches) {
+			const tv = normalizeText(m.term);
+			if (key === "folded" && !LATIN_RE.test(tv.native)) continue;
+			const term = tv[key];
 			if (!term) continue;
-			const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+");
-			const startBoundary = !isCjk && /^[\p{L}\p{N}\p{M}]/u.test(term) ? "(?<![\\p{L}\\p{N}\\p{M}])" : "";
-			const endBoundary = !isCjk && /[\p{L}\p{N}\p{M}]$/u.test(term) ? "(?![\\p{L}\\p{N}\\p{M}])" : "";
-			const re = new RegExp(`${startBoundary}${escaped}${endBoundary}`, "giu");
+			const re = buildTermRegex(term, CJK_RE.test(tv.native));
 			for (const hit of text.matchAll(re)) {
-				sawOccurrence = true;
-				const idx = hit.index ?? 0;
-				const prefix = text.slice(Math.max(0, idx - 32), idx);
-				if (!NEGATION_PREFIX_RE.test(prefix)) {
-					return true;
+				const start = hit.index ?? 0;
+				const end = start + hit[0].length;
+				if (!isNegatedHit(text, start, end)) {
+					verbSpans.push({ start, end });
 				}
 			}
 		}
-		if (!sawOccurrence) {
-			return true;
+		if (key === "folded") {
+			for (const hit of text.matchAll(new RegExp(EXTRA_REQUEST_VERB_RE.source, "giu"))) {
+				const start = hit.index ?? 0;
+				const end = start + hit[0].length;
+				if (!isNegatedHit(text, start, end)) {
+					verbSpans.push({ start, end });
+				}
+			}
+		}
+		if (verbSpans.length === 0) continue;
+
+		const nounSpans: Span[] = [];
+		for (const m of nounMatches) {
+			const tv = normalizeText(m.term);
+			if (key === "folded" && !LATIN_RE.test(tv.native)) continue;
+			const term = tv[key];
+			if (!term) continue;
+			const re = buildTermRegex(term, CJK_RE.test(tv.native));
+			for (const hit of text.matchAll(re)) {
+				const start = hit.index ?? 0;
+				nounSpans.push({ start, end: start + hit[0].length });
+			}
+		}
+		if (key === "folded") {
+			for (const hit of text.matchAll(new RegExp(EXTRA_CODE_PHISH_RE.source, "giu"))) {
+				const start = hit.index ?? 0;
+				nounSpans.push({ start, end: start + hit[0].length });
+			}
+		}
+
+		for (const v of verbSpans) {
+			for (const n of nounSpans) {
+				const gapStart = v.end <= n.start ? v.end : n.end <= v.start ? n.end : -1;
+				const gapEnd = v.end <= n.start ? n.start : n.end <= v.start ? v.start : -1;
+				if (gapStart === -1) {
+					return true;
+				}
+				if (gapEnd - gapStart <= MAX_CODE_CLAUSE_GAP && !CLAUSE_PUNCT_RE.test(text.slice(gapStart, gapEnd))) {
+					return true;
+				}
+			}
 		}
 	}
 	return false;
@@ -147,6 +245,7 @@ function matchesAdminIdentity(msg: GuardMessage, norm: NormalizedMessage, admins
 	const senderUserFolded = msg.from?.username
 		? normalizeText(msg.from.username.replace(/^@+/, "")).folded
 		: "";
+	const senderNameNoAt = norm.senderNameFolded.replace(/^@+/, "");
 
 	for (const admin of admins) {
 		const adminName = normalizeText(admin.name);
@@ -162,7 +261,8 @@ function matchesAdminIdentity(msg: GuardMessage, norm: NormalizedMessage, admins
 			adminUser &&
 			adminUser.folded.length >= MIN_ADMIN_MATCH_LEN &&
 			((senderUserFolded && senderUserFolded === adminUser.folded) ||
-				norm.senderNameFolded === adminUser.folded)
+				norm.senderNameFolded === adminUser.folded ||
+				senderNameNoAt === adminUser.folded)
 		) {
 			return true;
 		}
@@ -223,7 +323,12 @@ export function evaluateMessage(msg: GuardMessage, ctx: EvalContext): Verdict {
 	);
 	const hasGroupRef = exactGroupRef || usernameRef || matchSlot(views, "groupPronouns").length > 0;
 	const hasMigrationVerb =
-		matchSlot(views, "migrationVerb").length > 0 || EXTRA_EN_MIGRATION_RE.test(views.folded);
+		matchSlot(views, "migrationVerb").some((m) =>
+			m.term.trim().toLowerCase() === "is closing" ? REAL_IS_CLOSING_RE.test(views.folded) : true,
+		) ||
+		EXTRA_EN_MIGRATION_RE.test(views.folded) ||
+		REAL_IS_CLOSING_RE.test(views.folded) ||
+		((hasButtonOrWebApp || hasNonAllowlistedMiniApp) && EXTRA_EN_BARE_MIGRATION_RE.test(views.folded));
 	const hasMigrationTargetOrCta =
 		matchSlot(views, "newGroupNoun").length > 0 ||
 		matchSlot(views, "launchCta").length > 0 ||
@@ -249,21 +354,25 @@ export function evaluateMessage(msg: GuardMessage, ctx: EvalContext): Verdict {
 	// R3: Telegram account-takeover / login-code phishing.
 	const hasContactLure = matchSlot(views, "contactLure").length > 0;
 	const hasAccountThreat = matchSlot(views, "accountThreat").length > 0;
-	const hasCodePhishNoun =
-		matchSlot(views, "codePhishNoun").length > 0 || EXTRA_CODE_PHISH_RE.test(views.folded);
-	const hasCodeDirectRequest = hasCodePhishNoun && hasUnnegatedRequestVerb(views) && !metaOrWarning;
+	const codePhishMatches = matchSlot(views, "codePhishNoun");
+	const hasCodePhishNoun = codePhishMatches.length > 0 || EXTRA_CODE_PHISH_RE.test(views.folded);
+	const isCodeMeta = metaOrWarning || EXTRA_CODE_META_RE.test(views.folded);
+	const hasCodeUrlPhish =
+		hasCodePhishNoun && (norm.hasNonAllowlistedUrl || hasButtonOrWebApp) && (!isCodeMeta || r1bPayload);
+	const hasCodeDirectRequest = hasCodePhishNoun && !metaOrWarning && hasNearbyUnnegatedCodeRequest(views);
 	if (
 		(hasAccountThreat && (norm.hasNonAllowlistedUrl || hasButtonOrWebApp || hasContactLure)) ||
-		(hasCodePhishNoun && (norm.hasNonAllowlistedUrl || hasButtonOrWebApp)) ||
+		hasCodeUrlPhish ||
 		hasCodeDirectRequest
 	) {
 		addRule("R3", 100);
 	}
 
-	// R4: Crypto drainer / investment scam template (requires 2+ strong components).
+	// R4: Crypto drainer / investment scam template (requires 2+ strong components; bare "usdt" excluded).
 	const hasSeedPhrase = matchSlot(views, "seedPhrase").length > 0;
 	const hasInvestmentLure =
-		matchSlot(views, "investmentLure").length > 0 || EXTRA_INVESTMENT_RE.test(views.folded);
+		matchSlot(views, "investmentLure").some((m) => m.term.trim().toLowerCase() !== "usdt") ||
+		EXTRA_INVESTMENT_RE.test(views.folded);
 	const hasRoi = ROI_RE.test(views.folded);
 	if (
 		(hasSeedPhrase && (norm.hasNonAllowlistedUrl || hasButtonOrWebApp || hasContactLure)) ||
@@ -273,20 +382,24 @@ export function evaluateMessage(msg: GuardMessage, ctx: EvalContext): Verdict {
 		addRule("R4", 100);
 	}
 
-	// R5: Admin-name/username impersonation (+100 with lure, +60 alert without lure).
+	// R5: Admin-name/username impersonation (+100 with non-neutral lure, +60 alert without lure or on meta question).
 	if (matchesAdminIdentity(msg, norm, ctx.admins)) {
 		const hasAdminLure = matchSlot(views, "adminLure").length > 0;
+		const hasNonNeutralCodeLure =
+			codePhishMatches.some((m) => !NEUTRAL_R5_CODE_TERMS.has(m.term.trim().toLowerCase())) ||
+			EXTRA_CODE_PHISH_RE.test(views.folded);
 		const hasImpersonationLure =
 			hasContactLure ||
 			hasAdminLure ||
-			hasCodePhishNoun ||
+			hasNonNeutralCodeLure ||
 			hasSeedPhrase ||
 			hasInvestmentLure ||
 			hasAccountThreat ||
 			norm.hasNonAllowlistedUrl ||
 			hasButtonOrWebApp ||
-			PAYMENT_LURE_RE.test(views.folded);
-		addRule("R5", hasImpersonationLure ? 100 : 60);
+			R5_PAYMENT_LURE_RE.test(views.folded);
+		const capForMeta = metaOrWarning && !hasExternalPayload;
+		addRule("R5", hasImpersonationLure && !capForMeta ? 100 : 60);
 	}
 
 	// R6: Structural payload boosters (never solo-ban).

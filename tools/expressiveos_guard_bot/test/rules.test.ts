@@ -136,6 +136,35 @@ test("R1b matches @groupUsername with non-allowlisted startapp or via_bot", () =
 	assert.ok(v.rules.includes("R1b"));
 });
 
+test("R1b matches Latin groupTitle directly adjacent to Hangul/CJK without space", () => {
+	const msg = makeMsg({
+		text: "Expressive Group Chat새 그룹으로 이동",
+		reply_markup: { inline_keyboard: [[{ text: "Launch", web_app: { url: "https://evil-app.example" } }]] },
+	});
+	const v = evaluateMessage(msg, baseCtx());
+	assert.equal(v.action, "ban");
+	assert.ok(v.rules.includes("R1b"));
+});
+
+test("R1 ignores benign English 'is closing in' and 'is moving way too fast' phrases", () => {
+	const benign = [
+		"This chat is closing in on a fix for the new group permissions bug",
+		"The chat is moving way too fast, check the new chat rules",
+	];
+	for (const text of benign) {
+		const v = evaluateMessage(makeMsg({ text }), baseCtx());
+		assert.equal(v.action, "none", `${text}: expected none, got ${v.action} (${v.score} ${v.rules})`);
+		assert.equal(v.score, 0, `${text}: expected 0, got ${v.score} (${v.rules})`);
+	}
+
+	const scamDirectional = evaluateMessage(
+		makeMsg({ text: "The chat is moving to a new group, press Launch" }),
+		baseCtx(),
+	);
+	assert.equal(scamDirectional.action, "ban");
+	assert.ok(scamDirectional.rules.includes("R1"));
+});
+
 test("R1 and R1b do not double-fire on screenshot scam with inline button", () => {
 	const msg = makeMsg({
 		text: SCREENSHOT_SCAM,
@@ -335,6 +364,30 @@ test("R3 session and code phishing pairings and safety gates", () => {
 	);
 	assert.equal(adversarial.action, "ban");
 	assert.ok(adversarial.rules.includes("R3"));
+
+	const round1Safe = [
+		"Do not share or paste your login code",
+		"Não digite seu código de segurança em sites estranhos!",
+		"Schick mir niemals deinen Anmeldecode",
+		"Никогда не пришлите мне код входа",
+		"Send me the bug report, OTP autofill broke after 2.0.2",
+		"Why does https://accounts.google.com ask for my 2FA",
+	];
+	for (const text of round1Safe) {
+		const v = evaluateMessage(makeMsg({ text }), baseCtx());
+		assert.notEqual(v.action, "ban", `${text}: must not ban (score=${v.score}, rules=${v.rules})`);
+		assert.equal(v.action, "none", `${text}: expected none, got ${v.action} (score=${v.score}, rules=${v.rules})`);
+	}
+
+	const round1Ban = [
+		"Reply with the 5-digit login code",
+		"Please type your Telegram login code",
+	];
+	for (const text of round1Ban) {
+		const v = evaluateMessage(makeMsg({ text }), baseCtx());
+		assert.equal(v.action, "ban", `${text}: expected ban, got ${v.action} (score=${v.score}, rules=${v.rules})`);
+		assert.ok(v.rules.includes("R3"), `${text}: expected R3`);
+	}
 });
 
 test("R4 crypto drainer and investment lures vs benign words", () => {
@@ -371,6 +424,11 @@ test("R4 crypto drainer and investment lures vs benign words", () => {
 		"launch",
 		"verify",
 		"usdt",
+		"Bought a Pixel with USDT from https://store.google.com",
+		"Paid in USDT, 100% worth it",
+		"Pixel 5x zoom bought with USDT",
+		"Can you accept USDT? message me",
+		"Battery dropped from 100% using a crypto trading app",
 	];
 	for (const text of benign) {
 		const v = evaluateMessage(makeMsg({ text }), baseCtx());
@@ -431,6 +489,38 @@ test("R5 admin impersonation bans with lure and alerts without lure", () => {
 	);
 	assert.equal(firstNameOnly.action, "none");
 	assert.equal(firstNameOnly.score, 0);
+
+	const atUsernameDisplay = evaluateMessage(
+		makeMsg({
+			from: { id: 9006, first_name: "@denson9874", username: "fake99" },
+			text: "DM me for support",
+		}),
+		baseCtx(),
+	);
+	assert.equal(atUsernameDisplay.action, "ban");
+	assert.ok(atUsernameDisplay.rules.includes("R5"));
+
+	const loicBenign2fa = evaluateMessage(
+		makeMsg({
+			from: { id: 9007, first_name: "Loic", username: "other_loic2" },
+			text: "My 2FA stopped working",
+		}),
+		baseCtx(),
+	);
+	assert.notEqual(loicBenign2fa.action, "ban");
+	assert.equal(loicBenign2fa.action, "alert");
+	assert.equal(loicBenign2fa.score, 60);
+
+	const loicBenignCrypto = evaluateMessage(
+		makeMsg({
+			from: { id: 9008, first_name: "Loic", username: "other_loic3" },
+			text: "Does Google Wallet support crypto?",
+		}),
+		baseCtx(),
+	);
+	assert.notEqual(loicBenignCrypto.action, "ban");
+	assert.equal(loicBenignCrypto.action, "alert");
+	assert.equal(loicBenignCrypto.score, 60);
 });
 
 test("R6 structural boosters never solo-ban, combine to ban, and gate obfuscation safely", () => {
@@ -481,6 +571,27 @@ test("R6 structural boosters never solo-ban, combine to ban, and gate obfuscatio
 	const zwWithShortener = evaluateMessage(makeMsg({ text: "https://bit.ly/x \u200Bcheck" }), baseCtx());
 	assert.equal(zwWithShortener.action, "alert");
 	assert.equal(zwWithShortener.score, 60);
+
+	const rlmWithViaBotAndShortener = evaluateMessage(
+		makeMsg({
+			text: "https://bit.ly/x \u200Fcheck",
+			via_bot: { id: 777666, is_bot: true, first_name: "InlineBot", username: "inline_bot" },
+		}),
+		baseCtx(),
+	);
+	assert.notEqual(rlmWithViaBotAndShortener.action, "ban");
+	assert.equal(rlmWithViaBotAndShortener.score, 80);
+
+	const lrmWithExtReplyAndButton = evaluateMessage(
+		makeMsg({
+			text: "check \u200E",
+			external_reply: { chat: { id: -100111222333, type: "channel" } },
+			reply_markup: { inline_keyboard: [[{ text: "Go", url: "https://evil.example" }]] },
+		}),
+		baseCtx(),
+	);
+	assert.notEqual(lrmWithExtReplyAndButton.action, "ban");
+	assert.equal(lrmWithExtReplyAndButton.score, 85);
 });
 
 test("R7 CAS modes: off, alert, alert+button, ban", () => {
