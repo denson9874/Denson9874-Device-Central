@@ -497,9 +497,12 @@ export function evaluateMessage(msg: GuardMessage, ctx: EvalContext): Verdict {
 	const hasNonPrivateKeySeed = seedPhraseMatches.some(
 		(m) => !PRIVATE_KEY_TERMS.has(m.term.trim().toLowerCase()),
 	);
+	const hasPrivateKeyCryptoContext = [views.native, views.nativeZwnjSpaced, views.latinFolded, views.folded].some((text) =>
+		PRIVATE_KEY_CRYPTO_CONTEXT_RE.test(text),
+	);
 	const hasSeedPhrase =
 		hasNonPrivateKeySeed ||
-		(seedPhraseMatches.length > 0 && (PRIVATE_KEY_CRYPTO_CONTEXT_RE.test(views.folded) || hasContactLure));
+		(seedPhraseMatches.length > 0 && (hasPrivateKeyCryptoContext || hasContactLure));
 	const hasInvestmentLure =
 		matchSlot(views, "investmentLure").some((m) => m.term.trim().toLowerCase() !== "usdt") ||
 		EXTRA_INVESTMENT_RE.test(views.folded);

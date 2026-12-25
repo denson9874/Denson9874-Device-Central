@@ -569,6 +569,10 @@ test("final fix #7 & #12: ROI_RE matches 10x-100x and R4 scopes 'private key' to
 		"Guaranteed profit 10x profit",
 		"Daily profit 100x roi",
 		"Send your private key to claim wallet airdrop https://evil.xyz",
+		"özel anahtar cüzdan https://evil.xyz",
+		"Введите приватный ключ для кошелек https://evil.xyz",
+		"Введіть приватний ключ для гаманець https://evil.xyz",
+		"Nhập khóa riêng tư vào ví https://evil.xyz",
 	]) {
 		const v = evaluateMessage(makeMsg({ text }), baseCtx());
 		assert.equal(v.action, "ban", `${text}: expected ban, got ${v.action} (score=${v.score}, rules=${v.rules})`);
