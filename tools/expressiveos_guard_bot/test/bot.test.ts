@@ -337,6 +337,36 @@ describe("CAS checks on join and message", () => {
 		assert.equal((await world.send(chatMemberJoin(8202), "tg-secret", 111)).status, 200);
 		assert.equal(world.tgCalls("banChatMember").length, 0);
 	}));
+
+	it("labels cas_join ban cards as BAN with ga/gu buttons even when MIN_BAN_SCORE > 100", withWorld(async (world) => {
+		world.casListed.add(8301);
+		assert.equal((await world.send(chatMemberJoin(8301), "tg-secret", 112)).status, 200);
+		assert.deepEqual(world.tgCalls("banChatMember")[0].body, { chat_id: CHAT, user_id: 8301, revoke_messages: true });
+
+		const logCall = world.tgCalls("sendMessage").find((c) => c.body.chat_id === LOG_CHAT);
+		assert.ok(logCall);
+		assert.match(logCall.body.text, /CAS JOIN BAN/);
+		const buttons = logCall.body.reply_markup.inline_keyboard.flat() as Array<{ text: string; callback_data: string }>;
+		assert.deepEqual(buttons, [
+			{ text: "Unban + Allow", callback_data: "ga:8301" },
+			{ text: "Unban", callback_data: "gu:8301" },
+		]);
+	}, { CAS_MODE: "ban", MIN_BAN_SCORE: "150" }));
+
+	it("labels cas_join alert cards as ALERT with gb/gi buttons even when MIN_BAN_SCORE <= 50", withWorld(async (world) => {
+		world.casListed.add(8302);
+		assert.equal((await world.send(chatMemberJoin(8302), "tg-secret", 113)).status, 200);
+		assert.equal(world.tgCalls("banChatMember").length, 0);
+
+		const logCall = world.tgCalls("sendMessage").find((c) => c.body.chat_id === LOG_CHAT);
+		assert.ok(logCall);
+		assert.match(logCall.body.text, /CAS JOIN ALERT/);
+		const buttons = logCall.body.reply_markup.inline_keyboard.flat() as Array<{ text: string; callback_data: string }>;
+		assert.deepEqual(buttons, [
+			{ text: "Ban & Delete", callback_data: "gb:8302:0" },
+			{ text: "Ignore", callback_data: "gi:0" },
+		]);
+	}, { CAS_MODE: "alert", MIN_BAN_SCORE: "40" }));
 });
 
 describe("callback_query handling", () => {

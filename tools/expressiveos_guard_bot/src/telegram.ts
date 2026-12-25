@@ -320,11 +320,9 @@ async function appendAction(ctx: HandlerCtx, record: ActionRecord): Promise<void
 	await putJSON(ctx.env.STATE, "recent-actions.json", next);
 }
 
-function buildEvidenceMarkup(record: ActionRecord, minBanScore: number): Record<string, unknown> | undefined {
+function buildEvidenceMarkup(record: ActionRecord, isBan: boolean): Record<string, unknown> | undefined {
 	if (record.userId === undefined) return undefined;
-	const isBanCard =
-		record.kind === "ban" || (record.kind === "cas_join" && record.score >= minBanScore);
-	if (isBanCard) {
+	if (isBan) {
 		return {
 			inline_keyboard: [
 				[
@@ -345,14 +343,14 @@ function buildEvidenceMarkup(record: ActionRecord, minBanScore: number): Record<
 	};
 }
 
-function formatEvidenceCard(record: ActionRecord, minBanScore: number): string {
+function formatEvidenceCard(record: ActionRecord, isBan: boolean): string {
 	let header = "⚠️ ALERT";
 	if (record.kind === "ban") {
 		header = record.senderChatId !== undefined ? "🚫 CHANNEL BANNED" : "🚫 BANNED & PURGED";
 	} else if (record.kind === "dry_ban") {
 		header = "🧪 DRY RUN — WOULD BAN";
 	} else if (record.kind === "cas_join") {
-		header = record.score >= minBanScore ? "🚫 CAS JOIN BAN" : "⚠️ CAS JOIN ALERT";
+		header = isBan ? "🚫 CAS JOIN BAN" : "⚠️ CAS JOIN ALERT";
 	} else if (record.kind === "cas_msg") {
 		header = "⚠️ CAS MESSAGE ALERT";
 	}
@@ -383,10 +381,10 @@ function formatEvidenceCard(record: ActionRecord, minBanScore: number): string {
 	return truncate(lines.join("\n"), MAX_TELEGRAM_TEXT);
 }
 
-async function postLogCard(ctx: HandlerCtx, record: ActionRecord): Promise<void> {
+async function postLogCard(ctx: HandlerCtx, record: ActionRecord, isBan: boolean): Promise<void> {
 	if (ctx.logChatId === null) return;
-	const text = formatEvidenceCard(record, ctx.minBanScore);
-	const markup = buildEvidenceMarkup(record, ctx.minBanScore);
+	const text = formatEvidenceCard(record, isBan);
+	const markup = buildEvidenceMarkup(record, isBan);
 	try {
 		await ctx.tg.sendLog(ctx.logChatId, text, markup);
 	} catch (err) {
@@ -516,7 +514,7 @@ async function onGroupMessage(msg: GuardMessage, edited: boolean, ctx: HandlerCt
 			at: ctx.now,
 		};
 		await appendAction(ctx, record);
-		await postLogCard(ctx, record);
+		await postLogCard(ctx, record, !isDry);
 		await putJSON(ctx.env.STATE, `action-done:${actionId}`, { at: ctx.now });
 		return;
 	}
@@ -550,7 +548,7 @@ async function onGroupMessage(msg: GuardMessage, edited: boolean, ctx: HandlerCt
 		at: ctx.now,
 	};
 	await appendAction(ctx, record);
-	await postLogCard(ctx, record);
+	await postLogCard(ctx, record, false);
 	if (casState?.listed && msg.from && !isChannel) {
 		await putJSON(ctx.env.STATE, `cas:${msg.from.id}`, { ...casState, alertedAt: ctx.now });
 	}
@@ -612,7 +610,7 @@ async function onChatMember(cm: ChatMemberUpdated, ctx: HandlerCtx): Promise<voi
 			at: ctx.now,
 		};
 		await appendAction(ctx, record);
-		await postLogCard(ctx, record);
+		await postLogCard(ctx, record, false);
 		await putJSON(ctx.env.STATE, `cas:${user.id}`, { ...casState, alertedAt: ctx.now });
 		await putJSON(ctx.env.STATE, `action-done:${actionId}`, { at: ctx.now });
 		return;
@@ -649,7 +647,7 @@ async function onChatMember(cm: ChatMemberUpdated, ctx: HandlerCtx): Promise<voi
 		at: ctx.now,
 	};
 	await appendAction(ctx, record);
-	await postLogCard(ctx, record);
+	await postLogCard(ctx, record, !isDry);
 	await putJSON(ctx.env.STATE, `action-done:${actionId}`, { at: ctx.now });
 }
 
