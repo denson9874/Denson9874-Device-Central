@@ -10,6 +10,9 @@ import os
 import re
 import subprocess
 import sys
+import time
+import urllib.error
+import urllib.request
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -19,6 +22,11 @@ from zoneinfo import ZoneInfo
 DEFAULT_COCKPIT_ROOT = Path("/Users/densond/Developer/eos-cockpit")
 DEFAULT_CLAUDE_BIN = Path("/opt/homebrew/bin/claude")
 DEFAULT_AGY_BIN = Path("/Users/densond/.local/bin/agy")
+DEFAULT_MLX_HOST = "127.0.0.1"
+DEFAULT_MLX_PORT = 8080
+DEFAULT_MLX_MODEL = "mlx-community/Qwen2.5-Coder-7B-Instruct-4bit"
+DEFAULT_MLX_SERVER_BIN = Path.home() / ".local" / "bin" / "mlx_lm.server"
+MLX_MAX_PACKET_CHARS = 28_000
 
 SECRET_FILE_RE = re.compile(
     r"(?:^|/)(?:keybox\.xml|custom\.pif\.prop|\.dev\.vars|\.env(?:\.[^/]+)?|"
@@ -106,9 +114,176 @@ def detect_caller_harness(env: Optional[Dict[str, str]] = None) -> str:
     return "antigravity"
 
 
-def build_default_reviewer_cmd(caller_harness: str, packet_path: Optional[Path] = None) -> List[str]:
-    is_claude_caller = caller_harness.strip().lower() == "claude"
-    target_model = "gemini-4-carbon-high" if is_claude_caller else "claude-opus-5-5-high"
+def _mlx_is_healthy(base_url: str, timeout: float = 3.0) -> bool:
+    try:
+        with urllib.request.urlopen(f"{base_url}/models", timeout=timeout) as resp:
+            return 200 <= resp.status < 300
+    except (urllib.error.URLError, TimeoutError, OSError):
+        return False
+
+
+def _ensure_mlx_server(
+    *,
+    host: str = DEFAULT_MLX_HOST,
+    port: int = DEFAULT_MLX_PORT,
+    model: str = DEFAULT_MLX_MODEL,
+    server_bin: Path = DEFAULT_MLX_SERVER_BIN,
+    startup_timeout: int = 90,
+) -> Tuple[str, Optional[subprocess.Popen[str]]]:
+    base_url = f"http://{host}:{port}/v1"
+    if _mlx_is_healthy(base_url):
+        return base_url, None
+    if not server_bin.is_file():
+        raise FileNotFoundError(
+            f"mlx_lm.server not found at {server_bin}. Run tools/pr_reviewer/setup-mlx-reviewer.sh first."
+        )
+    cmd = [
+        str(server_bin),
+        "--model",
+        model,
+        "--host",
+        host,
+        "--port",
+        str(port),
+        "--kv-bits",
+        "8",
+        "--max-tokens",
+        "4096",
+        "--log-level",
+        "WARNING",
+    ]
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    deadline = time.monotonic() + startup_timeout
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            err = (proc.stderr.read() if proc.stderr else "")[-800:]
+            raise RuntimeError(f"mlx_lm.server exited prematurely (rc={proc.returncode}): {err}")
+        if _mlx_is_healthy(base_url, timeout=2.0):
+            return base_url, proc
+        time.sleep(1.0)
+    _stop_mlx_server(proc)
+    raise TimeoutError(f"mlx_lm.server did not become ready within {startup_timeout}s")
+
+
+def _stop_mlx_server(proc: Optional[subprocess.Popen[str]]) -> None:
+    if proc is None:
+        return
+    if proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
+
+
+def _run_mlx_eval(
+    *,
+    packet_path: Path,
+    model: str = DEFAULT_MLX_MODEL,
+    host: str = DEFAULT_MLX_HOST,
+    port: int = DEFAULT_MLX_PORT,
+    timeout_sec: int = 180,
+    server_bin: Path = DEFAULT_MLX_SERVER_BIN,
+) -> int:
+    """Invoke local M1 Pro MLX OpenAI-compatible server for adversarial scorecard JSON."""
+    proc: Optional[subprocess.Popen[str]] = None
+    try:
+        packet_text = packet_path.read_text(encoding="utf-8")
+        if len(packet_text) > MLX_MAX_PACKET_CHARS:
+            packet_text = (
+                packet_text[:MLX_MAX_PACKET_CHARS]
+                + f"\n\n... [PACKET TRUNCATED FOR LOCAL MLX CONTEXT AT {MLX_MAX_PACKET_CHARS} CHARS] ...\n"
+            )
+        base_url, proc = _ensure_mlx_server(
+            host=host,
+            port=port,
+            model=model,
+            server_bin=server_bin,
+            startup_timeout=min(90, max(15, timeout_sec)),
+        )
+        payload = {
+            "model": model,
+            "temperature": 0.1,
+            "max_tokens": 1024,
+            "messages": [
+                {"role": "system", "content": ADVERSARIAL_SYSTEM_PROMPT},
+                {
+                    "role": "user",
+                    "content": (
+                        "Audit the following ExpressiveOS git diff review packet and return ONLY a single valid JSON object "
+                        'with keys "verdict" ("GO" or "NO-GO"), "plain_summary" (string), "blast_radius" (string), '
+                        '"blockers" (array of strings), and "risks" (array of strings). No prose outside the JSON object.\n\n'
+                        + packet_text
+                    ),
+                },
+            ],
+        }
+        req = urllib.request.Request(
+            f"{base_url}/chat/completions",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json", "Authorization": "Bearer mlx-local"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+        choices = body.get("choices") or []
+        if not choices or not isinstance(choices[0], dict):
+            raise ValueError(f"Unexpected MLX response payload: {body!r}")
+        content = str((choices[0].get("message") or {}).get("content") or "").strip()
+        if not content:
+            raise ValueError("Empty completion content from local MLX server")
+        print(json.dumps({"status": "SUCCESS", "result": content}))
+        return 0
+    except Exception as exc:
+        print(json.dumps({"status": "ERROR", "is_error": True, "result": f"Local MLX reviewer error: {exc}"}))
+        return 1
+    finally:
+        _stop_mlx_server(proc)
+
+
+def build_default_reviewer_cmd(
+    caller_harness: str,
+    packet_path: Optional[Path] = None,
+    reviewer: str = "mlx",
+    mlx_model: str = DEFAULT_MLX_MODEL,
+    mlx_host: str = DEFAULT_MLX_HOST,
+    mlx_port: int = DEFAULT_MLX_PORT,
+    timeout_sec: int = 360,
+) -> List[str]:
+    mode = reviewer.strip().lower()
+    if mode == "mlx":
+        pkt = str(packet_path) if packet_path is not None else ".reference/reports/cockpit-diff-packet.md"
+        return [
+            sys.executable,
+            "-B",
+            str(Path(__file__).resolve()),
+            "--mlx-eval",
+            "--packet",
+            pkt,
+            "--mlx-model",
+            mlx_model,
+            "--mlx-host",
+            mlx_host,
+            "--mlx-port",
+            str(mlx_port),
+            "--timeout",
+            str(timeout_sec),
+        ]
+
+    if mode == "claude":
+        target_model = "claude-opus-5-5-high"
+    elif mode == "gemini":
+        target_model = "gemini-4-carbon-high"
+    else:
+        is_claude_caller = caller_harness.strip().lower() == "claude"
+        target_model = "gemini-4-carbon-high" if is_claude_caller else "claude-opus-5-5-high"
+
     loc_hint = (
         f"Read the complete git diff review packet at `{packet_path}` and inspect any referenced files in this repository as needed."
         if packet_path is not None
@@ -350,6 +525,11 @@ def _parse_reviewer_output(raw_stdout: str) -> Dict[str, object]:
                 fence = re.search(r"```(?:json)?\s*(\{.*\})\s*```", cleaned, re.DOTALL)
                 if fence:
                     cleaned = fence.group(1)
+                elif not cleaned.startswith("{"):
+                    brace_start = cleaned.find("{")
+                    brace_end = cleaned.rfind("}")
+                    if brace_start != -1 and brace_end > brace_start:
+                        cleaned = cleaned[brace_start : brace_end + 1]
                 candidate = json.loads(cleaned)
 
     if not isinstance(candidate, dict):
@@ -443,6 +623,10 @@ def run_review(
     timeout_sec: int = 360,
     packet_only: bool = False,
     cockpit_root: Path = DEFAULT_COCKPIT_ROOT,
+    reviewer: str = "mlx",
+    mlx_model: str = DEFAULT_MLX_MODEL,
+    mlx_host: str = DEFAULT_MLX_HOST,
+    mlx_port: int = DEFAULT_MLX_PORT,
 ) -> Scorecard:
     repo = repo_path.resolve()
     br_res = _git(repo, "symbolic-ref", "--short", "HEAD")
@@ -451,7 +635,15 @@ def run_review(
     head_sha = sha_res.stdout.strip() if sha_res.returncode == 0 else ""
     dirty = _is_dirty_ignoring_scratch(repo)
 
-    reviewer_harness = "claude" if caller_harness.lower() != "claude" else "antigravity"
+    reviewer_mode = reviewer.strip().lower()
+    if reviewer_mode == "mlx":
+        reviewer_harness = "mlx-pr-agent"
+    elif reviewer_mode == "claude":
+        reviewer_harness = "claude"
+    elif reviewer_mode == "gemini":
+        reviewer_harness = "antigravity"
+    else:
+        reviewer_harness = "claude" if caller_harness.lower() != "claude" else "antigravity"
     gate = run_deterministic_gates(repo, base_ref=base_ref, cockpit_root=cockpit_root)
 
     rep_dir = repo / ".reference" / "reports"
@@ -526,7 +718,15 @@ def run_review(
         _write_scorecard_files(repo, cockpit_root, card)
         return card
 
-    cmd = reviewer_cmd or build_default_reviewer_cmd(caller_harness, packet_path=packet_path)
+    cmd = reviewer_cmd or build_default_reviewer_cmd(
+        caller_harness,
+        packet_path=packet_path,
+        reviewer=reviewer_mode,
+        mlx_model=mlx_model,
+        mlx_host=mlx_host,
+        mlx_port=mlx_port,
+        timeout_sec=timeout_sec,
+    )
 
     try:
         proc = subprocess.run(
@@ -656,14 +856,32 @@ def run_review(
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description="ExpressiveOS Two-Model Adversarial Review & Scorecard Runner")
+    parser = argparse.ArgumentParser(description="ExpressiveOS Adversarial Review & Scorecard Runner (Local MLX PR-Agent Default)")
     parser.add_argument("--repo", default=os.getcwd(), help="Target git repository path (default: CWD)")
     parser.add_argument("--base", default="", help="Base git ref (default: auto-detect origin/main or origin/expressiveos-2.0)")
     parser.add_argument("--caller-harness", default="")
     parser.add_argument("--cockpit-root", default=str(DEFAULT_COCKPIT_ROOT))
+    parser.add_argument("--reviewer", choices=("mlx", "claude", "gemini"), default="mlx", help="Reviewer backend (default: local mlx)")
+    parser.add_argument("--mlx-model", default=os.environ.get("EOS_MLX_MODEL", DEFAULT_MLX_MODEL))
+    parser.add_argument("--mlx-host", default=os.environ.get("EOS_MLX_HOST", DEFAULT_MLX_HOST))
+    parser.add_argument("--mlx-port", type=int, default=int(os.environ.get("EOS_MLX_PORT", str(DEFAULT_MLX_PORT))))
     parser.add_argument("--timeout", type=int, default=360)
     parser.add_argument("--packet-only", action="store_true")
+    parser.add_argument("--mlx-eval", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--packet", default="", help=argparse.SUPPRESS)
     ns = parser.parse_args(argv)
+
+    if ns.mlx_eval:
+        if not ns.packet:
+            print(json.dumps({"status": "ERROR", "is_error": True, "result": "Missing --packet for --mlx-eval"}))
+            return 1
+        return _run_mlx_eval(
+            packet_path=Path(ns.packet).resolve(),
+            model=ns.mlx_model,
+            host=ns.mlx_host,
+            port=ns.mlx_port,
+            timeout_sec=ns.timeout,
+        )
 
     repo = Path(ns.repo).resolve()
     caller_harness = ns.caller_harness.strip() or detect_caller_harness()
@@ -676,6 +894,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         timeout_sec=ns.timeout,
         packet_only=ns.packet_only,
         cockpit_root=Path(ns.cockpit_root).resolve(),
+        reviewer=ns.reviewer,
+        mlx_model=ns.mlx_model,
+        mlx_host=ns.mlx_host,
+        mlx_port=ns.mlx_port,
     )
     md_path = repo / ".reference" / "reports" / "latest-scorecard.md"
     print(f"SCORECARD_VERDICT={card.verdict} sha={card.head_sha[:12]} file={md_path}")

@@ -474,6 +474,22 @@ class TestHookPreTool(unittest.TestCase):
         # Exact --match-head-commit matching HEAD and GO scorecard -> allow
         dec_ok, _ = self.eval_cmd(f"gh pr merge 42 --squash --match-head-commit {'abcd' * 10}", cwd=self.wt)
         self.assertEqual(dec_ok, "allow")
+
+        # Local MLX PR-Agent GO scorecard also passes merge verification for both antigravity and claude callers
+        (rep_dir / "latest-scorecard.json").write_text(
+            json.dumps({
+                "verdict": "GO",
+                "head_sha": "abcd" * 10,
+                "dirty": False,
+                "reviewer_harness": "mlx-pr-agent",
+            }),
+            encoding="utf-8",
+        )
+        dec_mlx_ok, _ = self.eval_cmd(f"gh pr merge 42 --squash --match-head-commit {'abcd' * 10}", cwd=self.wt)
+        self.assertEqual(dec_mlx_ok, "allow")
+        ok_claude, msg_claude = self.mod.verify_merge_scorecard(self.wt, active_harness="claude")
+        self.assertTrue(ok_claude, msg_claude)
+
         dec_ota, _ = self.eval_cmd("gh pr merge 21 -R denson9874/expressiveos_ota --squash", cwd=self.wt)
         self.assertEqual(dec_ota, "force_ask")
 
