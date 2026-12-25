@@ -1,0 +1,42 @@
+[config]
+ignore_glob = [
+  "*.so", "*.apk", "*.jar", "*.apex", "*.capex",
+  "*.img", "*.bin", "*.mbn", "*.elf", "*.fw",
+  "*.dtb", "*.dtbo", "*.ko", "*.odex", "*.vdex",
+  "*.oat", "*.art", "*.pb", "*.prof", "*.png",
+  "*.webp", "*.jpg", "*.zip", "*.tar*", "*.zst",
+  "proprietary/**", "prebuilts/**"
+]
+
+[pr_description]
+enable_pr_diagram = true
+collapsible_file_list = "adaptive"
+enable_semantic_files_types = true
+add_original_user_description = true
+enable_large_pr_handling = true
+max_ai_calls = 2
+
+[pr_reviewer]
+require_tests_review = false
+require_estimate_effort_to_review = true
+require_security_review = true
+require_risk_assessment = true
+require_failure_modes = true
+require_merge_recommendation = true
+inline_key_issues = true
+persistent_comment = true
+persistent_finding_state = true
+show_previous_findings_summary = true
+enable_risk_checks = true
+num_max_findings = 6
+extra_instructions = """
+You are reviewing a monthly AOSP Security Bulletin (ASB) patch fork in ExpressiveOS-ASB (Android 17 / API 37).
+Prioritize catching:
+1. Incomplete CVE backports, missing bounds/null checks, integer overflows, or mismatched method signatures against Android 17 APIs.
+2. Unintended ABI, AIDL, HIDL, or JNI signature drift that could break dependent prebuilts or platform modules.
+3. Accidental merge conflicts, dropped ExpressiveOS patches, or stray changes outside the targeted security fix.
+4. Ignore upstream AOSP style and formatting conventions.
+"""
+
+[pr_code_suggestions]
+committable_code_suggestions = true

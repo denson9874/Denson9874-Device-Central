@@ -25,7 +25,8 @@ jobs:
 
       - name: Shell & Python syntax check
         run: |
-          find expressiveos-cheetah -name '*.sh' -print0 | xargs -0 -n1 bash -n
+          find expressiveos-cheetah tools/pr_reviewer -name '*.sh' -print0 | xargs -0 -n1 bash -n
+          bash -n tools/pr_reviewer/eos-pr-review
           find .agents expressiveos-cheetah tools -name '*.py' -print0 | xargs -0 python3 -m py_compile
           echo "SYNTAX_CHECK=OK"
 
@@ -67,6 +68,7 @@ jobs:
           perl -e 'alarm 120; exec @ARGV' -- python3 -B tools/expressiveos_flasher/publish/test_flasher_publish.py -v
           perl -e 'alarm 60; exec @ARGV' -- python3 -B .agents/skills/expressive-os-platform-audit/scripts/test_check_boot_safety.py -v
           perl -e 'alarm 60; exec @ARGV' -- python3 -B .agents/scripts/test_hooks.py -v
+          perl -e 'alarm 60; exec @ARGV' -- python3 -B tools/pr_reviewer/tests/test_eos_pr_review.py -v
 
       - name: Verify Expressive Launcher release pin (fetch-launcher.sh + apksigner)
         run: |

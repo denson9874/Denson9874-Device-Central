@@ -1,0 +1,77 @@
+name: ExpressiveOS Org Deterministic Stability Sweep
+
+on:
+  schedule:
+    - cron: "0 13 * * 1" # Mondays 08:00/09:00 US Eastern
+  workflow_dispatch:
+    inputs:
+      include_asb:
+        description: "Include ExpressiveOS-ASB forks"
+        type: boolean
+        default: false
+      repo_filter:
+        description: "Optional regex filter on org/repo"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  stability-sweep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out Device Central
+        uses: actions/checkout@v4
+
+      - name: Run deterministic stability sweep across manifest forks
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          EXTRA_ARGS=()
+          if [ "${{ inputs.include_asb }}" = "true" ]; then
+            EXTRA_ARGS+=(--include-asb)
+          fi
+          if [ -n "${{ inputs.repo_filter }}" ]; then
+            EXTRA_ARGS+=(--repo-filter "${{ inputs.repo_filter }}")
+          fi
+          perl -e 'alarm 1500; exec @ARGV' -- python3 -B tools/pr_reviewer/org_stability_sweep.py \
+            --max-repos 45 \
+            --output-md /tmp/stability-sweep.md \
+            --output-json /tmp/stability-sweep.json \
+            "${EXTRA_ARGS[@]}"
+
+      - name: Upload sweep artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: org-stability-sweep-report
+          path: |
+            /tmp/stability-sweep.md
+            /tmp/stability-sweep.json
+          retention-days: 30
+
+      - name: Create or update rolling stability tracking issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ISSUE_TITLE="[Stability Sweep] ExpressiveOS Org Deterministic Audit"
+          gh label create "stability-sweep" \
+            --description "Automated weekly deterministic ExpressiveOS stability audit" \
+            --color "D93F0B" --force || true
+          EXISTING=$(gh issue list \
+            --label "stability-sweep" \
+            --state open \
+            --limit 1 \
+            --json number \
+            --jq '.[0].number // empty')
+          if [ -n "$EXISTING" ]; then
+            gh issue edit "$EXISTING" --body-file /tmp/stability-sweep.md
+            echo "Updated rolling issue #$EXISTING"
+          else
+            gh issue create \
+              --title "$ISSUE_TITLE" \
+              --label "stability-sweep" \
+              --body-file /tmp/stability-sweep.md
+          fi

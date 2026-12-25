@@ -1,0 +1,43 @@
+[config]
+ignore_glob = [
+  "*.so", "*.apk", "*.jar", "*.apex", "*.capex",
+  "*.img", "*.bin", "*.mbn", "*.elf", "*.fw",
+  "*.dtb", "*.dtbo", "*.ko", "*.odex", "*.vdex",
+  "*.oat", "*.art", "*.pb", "*.prof", "*.png",
+  "*.webp", "*.jpg", "*.zip", "*.tar*", "*.zst",
+  "proprietary/**", "prebuilts/**", "firmware/**", "radio/**"
+]
+
+[pr_description]
+enable_pr_diagram = true
+collapsible_file_list = "adaptive"
+enable_semantic_files_types = true
+add_original_user_description = true
+enable_large_pr_handling = true
+max_ai_calls = 2
+
+[pr_reviewer]
+require_tests_review = true
+require_estimate_effort_to_review = true
+require_security_review = true
+require_risk_assessment = true
+require_failure_modes = true
+require_merge_recommendation = true
+inline_key_issues = true
+persistent_comment = true
+persistent_finding_state = true
+show_previous_findings_summary = true
+enable_risk_checks = true
+num_max_findings = 8
+extra_instructions = """
+You are reviewing ExpressiveOS tooling, ExpressiveLauncher, or OTA feed repositories.
+Prioritize catching:
+1. Subprocess / network / ADB / SSH hangs lacking explicit timeouts, and macOS Bash 3.2 portability breaks.
+2. Android launcher / Compose stability regressions (Kotlin init {} ordering, Compose SubcomposeLayout under IntrinsicSize, bare Handler(), unguarded nulls, SQLite migration/backup corruption).
+3. OTA JSON schema errors, broken download URLs, mismatched SHA-256 checksums, or broken update_engine completion gates.
+4. Secret leaks (keybox.xml, custom.pif.prop, *.pk8, *.jks, *.keystore, *.p12, .env, .dev.vars, tokens).
+5. Ignore formatting nitpicks.
+"""
+
+[pr_code_suggestions]
+committable_code_suggestions = true
