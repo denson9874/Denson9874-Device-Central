@@ -284,6 +284,11 @@ describe("script normalization and edge cases", () => {
 		const hinglish = normalizeText("ye group naya group me shift ho gaya hai, niche button dabaye");
 		assert.ok(matchSlot(hinglish, "newGroupNoun").some((m) => m.locale === "hi"));
 		assert.ok(matchSlot(hinglish, "launchCta").some((m) => m.locale === "hi"));
+
+		const spoofedHinglish = normalizeText("y\u0435 gr\u043eup n\u0430y\u0430 gr\u043eup m\u0435 shift h\u043e g\u0430y\u0430");
+		assert.equal(spoofedHinglish.hasMixedScriptToken, true);
+		assert.ok(matchSlot(spoofedHinglish, "migrationVerb").some((m) => m.locale === "hi"));
+		assert.ok(matchSlot(spoofedHinglish, "newGroupNoun").some((m) => m.locale === "hi"));
 	});
 
 	it("catches homoglyph-spoofed and diacritic-stripped Latin script lures", () => {
@@ -317,5 +322,57 @@ describe("script normalization and edge cases", () => {
 		assert.equal(hasMetaOrWarning(normalizeText("真的吗？")), true);
 		assert.equal(hasMetaOrWarning(normalizeText("هل هذا صحيح؟")), true);
 		assert.equal(hasMetaOrWarning(normalizeText("Battery drain looks normal today.")), false);
+	});
+});
+
+describe("review regressions", () => {
+	it("does not trigger zh substring matches on ASCII technical substrings", () => {
+		for (const sample of [
+			"USB hotplug patch",
+			"memory footprint",
+			"bootpartition",
+			"commit 8a2fa1c",
+		]) {
+			const views = normalizeText(sample);
+			assert.deepEqual(matchSlot(views, "codePhishNoun"), [], `${sample} matched codePhishNoun`);
+			assert.deepEqual(matchSlot(views, "investmentLure"), [], `${sample} matched investmentLure`);
+		}
+	});
+
+	it("does not match benign Android bug reports in de, ru, uk, tr", () => {
+		for (const sample of [
+			"Das Update wurde auf morgen verschoben",
+			"Камера закрывается после обновления",
+			"Wi-Fi больше не работает после прошивки",
+			"Додаток закривається після оновлення",
+			"Uygulama kapanıyor güncellemeden sonra",
+		]) {
+			const views = normalizeText(sample);
+			assert.deepEqual(matchSlot(views, "migrationVerb"), [], `${sample} matched migrationVerb`);
+		}
+
+		for (const sample of [
+			"Clean flash yaparsan veriler silinecek",
+			"Bootloader kilitlenecek mi",
+		]) {
+			const views = normalizeText(sample);
+			assert.deepEqual(matchSlot(views, "accountThreat"), [], `${sample} matched accountThreat`);
+		}
+	});
+
+	it("does not allow scam-evasion phrases or negated reassurances to trigger hasMetaOrWarning", () => {
+		for (const sample of [
+			'Our old admin got hacked! This group moved to our new group, press the "launch" button below',
+			"Tranquilos esto no es una estafa",
+			"Não é golpe",
+			"Non è una truffa",
+			"Мы переезжаем в новую группу!",
+		]) {
+			assert.equal(
+				hasMetaOrWarning(normalizeText(sample)),
+				false,
+				`${sample} unexpectedly triggered hasMetaOrWarning`,
+			);
+		}
 	});
 });
