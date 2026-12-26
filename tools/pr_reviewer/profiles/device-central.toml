@@ -9,7 +9,7 @@ ignore_glob = [
 ]
 
 [pr_description]
-enable_pr_diagram = true
+enable_pr_diagram = false
 collapsible_file_list = "adaptive"
 enable_semantic_files_types = true
 add_original_user_description = true

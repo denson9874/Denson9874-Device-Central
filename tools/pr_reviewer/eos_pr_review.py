@@ -559,6 +559,7 @@ def build_pr_agent_env(
         env["OPENAI__KEY"] = "mlx-local"
         env["OPENAI_API_BASE"] = mlx_base_url.rstrip("/")
         env["OPENAI_API_KEY"] = "mlx-local"
+        env["PR_DESCRIPTION__ENABLE_PR_DIAGRAM"] = "false"
     elif provider == "gemini-free":
         api_key = env.get("GEMINI_API_KEY") or env.get("GOOGLE_AI_STUDIO__GEMINI_API_KEY") or ""
         if not api_key:
