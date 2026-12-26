@@ -1,0 +1,23 @@
+{
+  "mcpServers": {
+    "github-readonly": {
+      "command": "/Users/densond/.local/bin/eos-github-mcp-readonly",
+      "args": []
+    },
+    "adb": {
+      "command": "/Users/densond/.local/bin/adbmcp",
+      "args": [],
+      "env": {
+        "ADB_MCP_ALLOW_SHELL": "0"
+      }
+    },
+    "maestro": {
+      "command": "/Users/densond/.local/bin/maestro",
+      "args": ["mcp"],
+      "env": {
+        "MAESTRO_CLI_NO_ANALYTICS": "1",
+        "MAESTRO_CLI_ANALYSIS_NOTIFICATION_DISABLED": "true"
+      }
+    }
+  }
+}

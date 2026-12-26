@@ -493,6 +493,32 @@ class TestHookPreTool(unittest.TestCase):
         dec_ota, _ = self.eval_cmd("gh pr merge 21 -R denson9874/expressiveos_ota --squash", cwd=self.wt)
         self.assertEqual(dec_ota, "force_ask")
 
+    def test_19_qa_lock_tests_blocks_test_mutation_and_ignore(self):
+        prev = os.environ.get("QA_LOCK_TESTS")
+        try:
+            os.environ["QA_LOCK_TESTS"] = "1"
+            res_test = self.mod.evaluate_file_tool({"Path": str(self.wt / "tests/FooTest.kt"), "Content": "x"})
+            self.assertIsNotNone(res_test)
+            self.assertEqual(res_test[0], "deny")
+            self.assertIn("QA_LOCK_TESTS=1", res_test[1])
+
+            res_ign = self.mod.evaluate_file_tool(
+                {"Path": str(self.wt / "src/Main.kt"), "Replacement": "@Ignore\nfun foo() {}"}
+            )
+            self.assertIsNotNone(res_ign)
+            self.assertEqual(res_ign[0], "deny")
+            self.assertIn("@Ignore", res_ign[1])
+
+            res_prod = self.mod.evaluate_file_tool(
+                {"Path": str(self.wt / "src/Main.kt"), "Replacement": "fun foo() = 1"}
+            )
+            self.assertIsNone(res_prod)
+        finally:
+            if prev is None:
+                os.environ.pop("QA_LOCK_TESTS", None)
+            else:
+                os.environ["QA_LOCK_TESTS"] = prev
+
     def test_19_non_echo_redir_python_write_and_cross_repo_merge_blocked(self):
         # Arbitrary command redirects or script writes targeting *scorecard*.json must be denied
         for cmd in (
