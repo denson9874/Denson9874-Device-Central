@@ -1542,6 +1542,28 @@ def fallback_raw_check(cmdline: str) -> Optional[Tuple[str, str]]:
     return None
 
 
+QA_TEST_PATH_RE = re.compile(r"(?:^|/)(?:tests?/|[^/]*Test\.(?:java|kt)$|test_[^/]+\.py$|[^/]+\.bats$)")
+QA_SKIP_ANNOTATION_RE = re.compile(r"@(?:Ignore|Disabled)\b")
+
+
+def _extract_written_text(args: dict) -> str:
+    chunks: List[str] = []
+    for key in ("Content", "Replacement", "content", "new_string", "ReplacementContent"):
+        val = args.get(key)
+        if isinstance(val, str):
+            chunks.append(val)
+    for list_key in ("Edits", "ReplacementChunks", "edits"):
+        items = args.get(list_key)
+        if isinstance(items, list):
+            for item in items:
+                if isinstance(item, dict):
+                    for sub_key in ("Replacement", "ReplacementContent", "new_string"):
+                        val = item.get(sub_key)
+                        if isinstance(val, str):
+                            chunks.append(val)
+    return "\n".join(chunks)
+
+
 def evaluate_file_tool(args: dict) -> Optional[Tuple[str, str]]:
     target = (
         args.get("Path")
@@ -1558,6 +1580,18 @@ def evaluate_file_tool(args: dict) -> Optional[Tuple[str, str]]:
         return ("deny", f"Blocked direct mutation of sensitive credential/keybox file `{target}`.")
     if SCORECARD_JSON_RE.search(norm):
         return ("deny", f"Blocked direct mutation of verification scorecard `{target}`; run `cockpit-review.sh` instead.")
+    if os.environ.get("QA_LOCK_TESTS") == "1":
+        if QA_TEST_PATH_RE.search(norm):
+            return (
+                "deny",
+                f"QA_LOCK_TESTS=1 active: locked Fail-to-Pass test file `{target}` cannot be mutated during implementation.",
+            )
+        written = _extract_written_text(args)
+        if written and QA_SKIP_ANNOTATION_RE.search(written):
+            return (
+                "deny",
+                "QA_LOCK_TESTS=1 active: never add `@Ignore` or `@Disabled` to force a Green verdict.",
+            )
     if LOCK_OR_PIN_FILE_RE.search(norm):
         return (
             "force_ask",
