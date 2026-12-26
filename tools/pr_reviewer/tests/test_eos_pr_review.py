@@ -236,6 +236,59 @@ class TestStaticPreScanAndSweep(unittest.TestCase):
             self.assertIn("ExpressiveOS/test_repo", md)
             self.assertIn("BARE_HANDLER_NO_LOOPER", md)
 
+    def test_timeout_sha_recorded_prevents_retry_loop_until_new_commit(self) -> None:
+        pr = epr.PullRequestRef(
+            owner="denson9874",
+            repo="Denson9874-Device-Central",
+            number=212,
+            url="https://github.com/denson9874/Denson9874-Device-Central/pull/212",
+            head_sha="aaaa1111",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            state_path = Path(tmp) / "state.json"
+            state = epr.load_state(state_path)
+            epr.record_pr_state(state_path, state, pr, status="timeout")
+            reloaded = epr.load_state(state_path)
+            self.assertEqual(reloaded[pr.state_key]["status"], "timeout")
+            self.assertFalse(epr.should_review_pr(pr, reloaded))
+            self.assertTrue(epr.should_review_pr(pr, reloaded, force=True))
+            next_pr = epr.PullRequestRef(**{**pr.__dict__, "head_sha": "bbbb2222"})
+            self.assertTrue(epr.should_review_pr(next_pr, reloaded))
+
+    def test_launchd_plist_template_has_unbuffered_and_120s_idle_unload(self) -> None:
+        plist_text = (PR_REVIEWER_DIR / "org.expressiveos.pr-reviewer.plist.tmpl").read_text(encoding="utf-8")
+        self.assertIn("<key>PYTHONUNBUFFERED</key>", plist_text)
+        self.assertIn("<string>120</string>", plist_text)
+
+    def test_sweep_filters_aosp_public_testkeys_and_benchmarks_but_keeps_real_secrets(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for rel, content in [
+                ("target/product/security/testkey.pk8", "public-dev-key"),
+                ("target/product/security/platform.pk8", "public-dev-key"),
+                ("build/apex/com.android.art.pk8", "public-apex-key"),
+                ("tools/releasetools/testdata/testkey.pk8", "fixture"),
+                ("benchmarks/test_suites/test_small.xml", "<a/><b/>"),
+                ("core/build_properties_template.xml", "<a/><b/>"),
+                ("tools/ahat/src/test-dump/DumpedStuff.java", "class X { Object h = new Handler(); }"),
+                ("vendor/expressiveos/keybox.xml", "<real/>"),
+                ("vendor/expressiveos/release.pk8", "real-private-key"),
+                ("overlay/broken_overlay.xml", "<resources><broken></resources>"),
+            ]:
+                p = root / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(content, encoding="utf-8")
+            findings = sweep.scan_checkout("ExpressiveOS/build", root)
+            flagged_paths = {f.path for f in findings}
+            self.assertEqual(
+                flagged_paths,
+                {
+                    "vendor/expressiveos/keybox.xml",
+                    "vendor/expressiveos/release.pk8",
+                    "overlay/broken_overlay.xml",
+                },
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

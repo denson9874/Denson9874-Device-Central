@@ -52,6 +52,25 @@ SECRET_FILE_RE = re.compile(
     r"id_rsa|id_ed25519|.*\.(?:pk8|jks|keystore|p12))$",
     re.IGNORECASE,
 )
+# Built-in AOSP public dev/test signing keys (never private ExpressiveOS release keys).
+AOSP_PUBLIC_TEST_KEY_RE = re.compile(
+    r"(?:^|/)(?:target/product/security/[^/]+\.pk8|"
+    r"build/apex/com\.android\.[^/]+\.pk8|"
+    r"testkey(?:_[^/]*)?\.pk8)$",
+    re.IGNORECASE,
+)
+XML_TEMPLATE_NOISE_RE = re.compile(r"(?:^|/)[^/]*_template\.xml$", re.IGNORECASE)
+SKIP_SCAN_DIRS = frozenset({
+    ".git",
+    "tests",
+    "test",
+    "testdata",
+    "test-dump",
+    "benchmarks",
+    "androidTest",
+    "prebuilt",
+    "prebuilts",
+})
 LEGACY_SCENE_LAZY_RE = re.compile(
     r"\bLazy<(?:ScrimController|QuickSettingsControllerImpl|NotificationPanelViewController|ShadeControllerImpl)>"
 )
@@ -160,12 +179,12 @@ def scan_checkout(
     xml_count = 0
 
     for root_dir, dirnames, filenames in os.walk(checkout_dir):
-        dirnames[:] = [d for d in dirnames if d not in (".git", "tests", "test", "androidTest", "prebuilt", "prebuilts")]
+        dirnames[:] = [d for d in dirnames if d not in SKIP_SCAN_DIRS]
         for fname in filenames:
             fpath = Path(root_dir) / fname
             rel = str(fpath.relative_to(checkout_dir))
 
-            if SECRET_FILE_RE.search(rel):
+            if SECRET_FILE_RE.search(rel) and not AOSP_PUBLIC_TEST_KEY_RE.search(rel):
                 findings.append(
                     SweepFinding(
                         repo=repo_slug,
@@ -214,7 +233,7 @@ def scan_checkout(
                                     message="@hide Settings.Secure.EOS_* used inside system_current module.",
                                 )
                             )
-            elif suffix == ".xml" and xml_count < max_xml_files:
+            elif suffix == ".xml" and xml_count < max_xml_files and not XML_TEMPLATE_NOISE_RE.search(rel):
                 xml_count += 1
                 try:
                     if fpath.stat().st_size > 300_000:
