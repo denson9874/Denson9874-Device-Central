@@ -762,7 +762,7 @@ def review_single_pr(
                 safe_name = f"{pr.owner}__{pr.repo}__{pr.number}.md"
                 out_path = target_dir / safe_name
 
-            print(f"[pr-agent] running `{cmd_name}` on {pr.url} (profile={profile_path.name}, dry_run={dry_run})")
+            print(f"[pr-agent] running `{cmd_name}` on {pr.url} (profile={profile_path.name}, dry_run={dry_run})", flush=True)
             proc = run_pr_agent_command(
                 py_bin=py_bin,
                 env=env,
@@ -772,19 +772,38 @@ def review_single_pr(
                 output_file=out_path,
                 timeout=360,
             )
+            if mlx_manager is not None:
+                mlx_manager.last_used = time.monotonic()
             if proc.returncode != 0:
-                print(f"[error] `{cmd_name}` failed on {pr.url} (rc={proc.returncode})", file=sys.stderr)
+                print(f"[error] `{cmd_name}` failed on {pr.url} (rc={proc.returncode})", file=sys.stderr, flush=True)
                 if proc.stdout:
-                    print(proc.stdout[:2000], file=sys.stderr)
+                    print(proc.stdout[:2000], file=sys.stderr, flush=True)
                 if proc.stderr:
-                    print(proc.stderr[-1500:], file=sys.stderr)
+                    print(proc.stderr[-1500:], file=sys.stderr, flush=True)
                 rc = proc.returncode
             else:
                 if out_path and out_path.is_file():
-                    print(f"[dry-run] saved review output to {out_path}")
+                    print(f"[dry-run] saved review output to {out_path}", flush=True)
                 else:
-                    print(f"[ok] `{cmd_name}` completed for {pr.url}")
+                    print(f"[ok] `{cmd_name}` completed for {pr.url}", flush=True)
         return rc
+
+
+def record_pr_state(
+    state_path: Path,
+    state: Dict[str, Dict[str, str]],
+    pr: PullRequestRef,
+    *,
+    status: str,
+) -> None:
+    if not pr.head_sha:
+        return
+    state[pr.state_key] = {
+        "head_sha": pr.head_sha,
+        "status": status,
+        "reviewed_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+    save_state(state_path, state)
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
@@ -808,7 +827,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--force", action="store_true", help="Re-review even if HEAD SHA was already reviewed")
     p.add_argument("--keep-server", action="store_true", help="Do not stop a newly started mlx_lm.server on exit")
     p.add_argument("--interval", type=int, default=180, help="Watch poll interval in seconds (default: 180)")
-    p.add_argument("--idle-unload", type=int, default=600, help="Seconds of inactivity before stopping MLX in --watch mode (default: 600)")
+    p.add_argument("--idle-unload", type=int, default=120, help="Seconds of inactivity before stopping MLX in --watch mode (default: 120)")
     p.add_argument("--limit", type=int, default=30, help="Max open PRs per --all-open / --watch cycle (default: 30)")
     p.add_argument("--state-file", type=Path, default=DEFAULT_STATE_PATH, help="State JSON file for SHA deduplication")
     p.add_argument("--venv", type=Path, default=DEFAULT_PR_AGENT_VENV, help="PR-Agent Python virtualenv directory")
@@ -885,7 +904,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if args.watch:
             print(
                 f"[watch] polling ExpressiveOS orgs & Device Central every {args.interval}s "
-                f"(provider={args.provider}, model={mlx_model}, idle_unload={args.idle_unload}s)"
+                f"(provider={args.provider}, model={mlx_model}, idle_unload={args.idle_unload}s)",
+                flush=True,
             )
             while True:
                 try:
@@ -894,29 +914,42 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     prs = discover_open_prs(limit=args.limit)
                     pending = [pr for pr in prs if should_review_pr(pr, state, force=args.force)]
                     for pr in pending:
-                        rc = review_single_pr(
-                            pr,
-                            provider=args.provider,
-                            mlx_model=mlx_model,
-                            mlx_manager=mlx_manager,
-                            github_token=token,
-                            commands=commands,
-                            dry_run=args.dry_run,
-                            static_scan=not args.no_static_scan,
-                            explicit_profile=args.profile,
-                            output_dir=args.output,
-                            venv_dir=args.venv,
-                        )
-                        if rc == 0 and not args.dry_run:
-                            state[pr.state_key] = {
-                                "head_sha": pr.head_sha,
-                                "reviewed_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                            }
-                            save_state(args.state_file, state)
+                        try:
+                            rc = review_single_pr(
+                                pr,
+                                provider=args.provider,
+                                mlx_model=mlx_model,
+                                mlx_manager=mlx_manager,
+                                github_token=token,
+                                commands=commands,
+                                dry_run=args.dry_run,
+                                static_scan=not args.no_static_scan,
+                                explicit_profile=args.profile,
+                                output_dir=args.output,
+                                venv_dir=args.venv,
+                            )
+                            if not args.dry_run:
+                                record_pr_state(
+                                    args.state_file,
+                                    state,
+                                    pr,
+                                    status="ok" if rc == 0 else f"error:{rc}",
+                                )
+                        except subprocess.TimeoutExpired as exc:
+                            print(
+                                f"[watch-timeout] {pr.state_key}@{pr.head_sha[:12]} timed out ({exc}); "
+                                "recording SHA to avoid retry loop until next commit",
+                                file=sys.stderr,
+                                flush=True,
+                            )
+                            if mlx_manager is not None:
+                                mlx_manager.last_used = time.monotonic()
+                            if not args.dry_run:
+                                record_pr_state(args.state_file, state, pr, status="timeout")
                     if mlx_manager is not None and mlx_manager.stop_if_idle(args.idle_unload):
-                        print("[watch] unloaded idle mlx_lm.server to free unified RAM")
+                        print("[watch] unloaded idle mlx_lm.server to free unified RAM", flush=True)
                 except Exception as exc:
-                    print(f"[watch-error] {exc}", file=sys.stderr)
+                    print(f"[watch-error] {exc}", file=sys.stderr, flush=True)
                 time.sleep(max(args.interval, 30))
 
         if args.all_open:
@@ -924,30 +957,37 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             state = load_state(args.state_file)
             prs = discover_open_prs(limit=args.limit)
             pending = [pr for pr in prs if should_review_pr(pr, state, force=args.force)]
-            print(f"[all-open] discovered {len(prs)} open PR(s), {len(pending)} needing review")
+            print(f"[all-open] discovered {len(prs)} open PR(s), {len(pending)} needing review", flush=True)
             overall_rc = 0
             for pr in pending:
-                rc = review_single_pr(
-                    pr,
-                    provider=args.provider,
-                    mlx_model=mlx_model,
-                    mlx_manager=mlx_manager,
-                    github_token=token,
-                    commands=commands,
-                    dry_run=args.dry_run,
-                    static_scan=not args.no_static_scan,
-                    explicit_profile=args.profile,
-                    output_dir=args.output,
-                    venv_dir=args.venv,
-                )
-                if rc == 0 and not args.dry_run:
-                    state[pr.state_key] = {
-                        "head_sha": pr.head_sha,
-                        "reviewed_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                    }
-                    save_state(args.state_file, state)
-                elif rc != 0:
-                    overall_rc = rc
+                try:
+                    rc = review_single_pr(
+                        pr,
+                        provider=args.provider,
+                        mlx_model=mlx_model,
+                        mlx_manager=mlx_manager,
+                        github_token=token,
+                        commands=commands,
+                        dry_run=args.dry_run,
+                        static_scan=not args.no_static_scan,
+                        explicit_profile=args.profile,
+                        output_dir=args.output,
+                        venv_dir=args.venv,
+                    )
+                    if not args.dry_run:
+                        record_pr_state(
+                            args.state_file,
+                            state,
+                            pr,
+                            status="ok" if rc == 0 else f"error:{rc}",
+                        )
+                    if rc != 0:
+                        overall_rc = rc
+                except subprocess.TimeoutExpired as exc:
+                    print(f"[timeout] {pr.state_key}: {exc}", file=sys.stderr, flush=True)
+                    if not args.dry_run:
+                        record_pr_state(args.state_file, state, pr, status="timeout")
+                    overall_rc = 124
             return overall_rc
 
         if not args.target:
