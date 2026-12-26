@@ -16,13 +16,17 @@
 		"three": "^0.187.0"
 	},
 	"devDependencies": {
-		"@cloudflare/vite-plugin": "beta",
+		"@cloudflare/vite-plugin": "2.0.0-beta.v.8",
 		"@types/node": "^22.20.5",
 		"@types/three": "^0.187.0",
 		"@types/w3c-web-usb": "^1.0.14",
-		"cf": "^1.0.0-beta.19",
+		"cf": "1.0.0-beta.26",
 		"typescript": "^7.0.2",
-		"vite": "^8.3.0",
+		"vite": "^8.3.8",
 		"vitest": "^5.0.5"
+	},
+	"overrides": {
+		"semver": "^7.8.6",
+		"ws": "^8.23.0"
 	}
 }
