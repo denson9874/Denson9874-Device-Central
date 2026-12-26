@@ -1358,7 +1358,7 @@ def evaluate_segments(
                         if not _has_flag_skipping_vals(args, "--draft", "d", GH_PR_CREATE_VAL_FLAGS):
                             force_ask_hit = force_ask_hit or "`gh pr create` without `--draft` opens a ready-for-review PR; pass `--draft` first or confirm."
                         else:
-                            force_ask_hit = force_ask_hit or "Confirm independent external adversarial validation (`claude-opus-5-5-high`, `VERDICT: GO`) completed before opening this PR."
+                            force_ask_hit = force_ask_hit or "Confirm independent adversarial validation via local MLX PR-Agent (`eos-pr-review` / `cockpit-review.sh`, `VERDICT: GO`) completed before opening this PR."
 
                 # Git worktree, secret-staging, and protected-branch guards
                 if cmd == "git":
@@ -1388,7 +1388,7 @@ def evaluate_segments(
                             )
                     if sub == "commit" and toplevel is not None and toplevel.name in ("manifest", "manifests", "android"):
                         force_ask_hit = force_ask_hit or (
-                            "Committing to ROM manifest requires prior external adversarial validation (`claude-opus-5-5-high`, `VERDICT: GO`). Confirm."
+                            "Committing to ROM manifest requires prior independent adversarial validation via local MLX PR-Agent (`eos-pr-review` / `cockpit-review.sh`, `VERDICT: GO`). Confirm."
                         )
                     if sub == "reset" and "--hard" in sub_args:
                         force_ask_hit = force_ask_hit or "`git reset --hard` discards uncommitted changes; requires explicit confirmation."

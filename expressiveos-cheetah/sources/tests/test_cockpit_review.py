@@ -8,7 +8,9 @@ import json
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 TESTS_DIR = Path(__file__).resolve().parent
@@ -192,7 +194,7 @@ class TestCockpitReview(unittest.TestCase):
         )
         self.assertEqual(card.verdict, "GO")
         self.assertFalse(card.dirty)
-        self.assertEqual(card.reviewer_harness, "claude")
+        self.assertEqual(card.reviewer_harness, "mlx-pr-agent")
 
         md_path = repo / ".reference" / "reports" / "latest-scorecard.md"
         self.assertTrue(md_path.is_file())
@@ -207,7 +209,7 @@ class TestCockpitReview(unittest.TestCase):
         )
         self.assertTrue(ok, msg)
 
-    def test_claude_caller_autodetects_env_and_builds_agy_reviewer_cmd(self):
+    def test_default_reviewer_is_local_mlx_and_opt_in_agy_commands_still_work(self):
         self.assertEqual(cr.detect_caller_harness({"CLAUDECODE": "1"}), "claude")
         self.assertEqual(cr.detect_caller_harness({"EOS_CALLER_MODEL": "claude-opus-5-5-high"}), "claude")
         self.assertEqual(cr.detect_caller_harness({}), "antigravity")
@@ -215,17 +217,23 @@ class TestCockpitReview(unittest.TestCase):
         packet_file = self.td / "sample-packet.md"
         packet_file.write_text("# Diff Packet\n", encoding="utf-8")
 
-        # Gemini/Antigravity caller -> audited via Ultra `agy --model claude-opus-5-5-high` with `-p=...`
-        cmd_for_agy = cr.build_default_reviewer_cmd("antigravity", packet_path=packet_file)
-        self.assertEqual(Path(cmd_for_agy[0]).name, "agy")
-        self.assertIn("claude-opus-5-5-high", cmd_for_agy)
-        self.assertTrue(any(a.startswith("-p=") and str(packet_file) in a for a in cmd_for_agy))
+        # Standing default -> local MLX PR-Agent (`--mlx-eval`, never paid Claude)
+        cmd_default = cr.build_default_reviewer_cmd("antigravity", packet_path=packet_file)
+        self.assertIn("--mlx-eval", cmd_default)
+        self.assertNotIn("claude-opus-5-5-high", cmd_default)
+        self.assertIn(str(packet_file), cmd_default)
 
-        # Claude caller -> audited via Ultra `agy --model gemini-4-carbon-high` with `-p=...`
-        cmd_for_claude = cr.build_default_reviewer_cmd("claude", packet_path=packet_file)
-        self.assertEqual(Path(cmd_for_claude[0]).name, "agy")
-        self.assertIn("gemini-4-carbon-high", cmd_for_claude)
-        self.assertTrue(any(a.startswith("-p=") and str(packet_file) in a for a in cmd_for_claude))
+        # Explicit opt-in `--reviewer claude` -> Ultra `agy --model claude-opus-5-5-high`
+        cmd_claude = cr.build_default_reviewer_cmd("antigravity", packet_path=packet_file, reviewer="claude")
+        self.assertEqual(Path(cmd_claude[0]).name, "agy")
+        self.assertIn("claude-opus-5-5-high", cmd_claude)
+        self.assertTrue(any(a.startswith("-p=") and str(packet_file) in a for a in cmd_claude))
+
+        # Explicit opt-in `--reviewer gemini` -> Ultra `agy --model gemini-4-carbon-high`
+        cmd_gemini = cr.build_default_reviewer_cmd("claude", packet_path=packet_file, reviewer="gemini")
+        self.assertEqual(Path(cmd_gemini[0]).name, "agy")
+        self.assertIn("gemini-4-carbon-high", cmd_gemini)
+        self.assertTrue(any(a.startswith("-p=") and str(packet_file) in a for a in cmd_gemini))
 
         # agy JSON envelope (`status: "SUCCESS"`, `structured_output`) parses cleanly, and non-SUCCESS fails closed
         agy_env = {
@@ -242,6 +250,97 @@ class TestCockpitReview(unittest.TestCase):
         self.assertEqual(parsed["verdict"], "GO")
         with self.assertRaises(ValueError):
             cr._parse_reviewer_output(json.dumps({"status": "ERROR", "response": "quota error"}))
+
+    def test_local_mlx_http_eval_end_to_end_and_fail_closed(self):
+        repo = _make_feature_repo(self.td)
+        (repo / "helper.py").write_text("def double(x: int) -> int:\n    return x * 2\n", encoding="utf-8")
+        _git(repo, "add", "helper.py")
+        _git(repo, "commit", "-m", "add helper")
+
+        state = {"mode": "good"}
+
+        class MockMlxHandler(BaseHTTPRequestHandler):
+            def log_message(self, format, *args):  # noqa: A002
+                return
+
+            def do_GET(self):
+                if self.path == "/v1/models":
+                    body = json.dumps({"data": [{"id": "mock-mlx"}]}).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                self.send_response(404)
+                self.end_headers()
+
+            def do_POST(self):
+                if self.path != "/v1/chat/completions":
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                length = int(self.headers.get("Content-Length", "0"))
+                _ = self.rfile.read(length)
+                if state["mode"] == "good":
+                    content = (
+                        "```json\n"
+                        + json.dumps({
+                            "verdict": "GO",
+                            "plain_summary": "Adds a small pure helper function.",
+                            "blast_radius": "Single helper module only.",
+                            "blockers": [],
+                            "risks": [],
+                        })
+                        + "\n```"
+                    )
+                else:
+                    content = "Looks good to me without JSON"
+                body = json.dumps({"choices": [{"message": {"content": content}}]}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(body)
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), MockMlxHandler)
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            card_go = cr.run_review(
+                repo_path=repo,
+                base_ref="main",
+                caller_harness="antigravity",
+                timeout_sec=15,
+                cockpit_root=self.cockpit_root,
+                reviewer="mlx",
+                mlx_host="127.0.0.1",
+                mlx_port=port,
+            )
+            self.assertEqual(card_go.verdict, "GO")
+            self.assertEqual(card_go.reviewer_harness, "mlx-pr-agent")
+            hook_mod = _load_hook_mod()
+            for caller in ("antigravity", "claude"):
+                ok, msg = hook_mod.verify_merge_scorecard(
+                    repo, cockpit_root=self.cockpit_root, active_harness=caller
+                )
+                self.assertTrue(ok, msg)
+
+            state["mode"] = "malformed"
+            card_bad = cr.run_review(
+                repo_path=repo,
+                base_ref="main",
+                caller_harness="antigravity",
+                timeout_sec=15,
+                cockpit_root=self.cockpit_root,
+                reviewer="mlx",
+                mlx_host="127.0.0.1",
+                mlx_port=port,
+            )
+            self.assertEqual(card_bad.verdict, "NO-GO")
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            t.join(timeout=5)
 
     def test_empty_or_base_head_diff_fails_closed_no_go(self):
         repo = _make_feature_repo(self.td)
@@ -293,6 +392,46 @@ class TestCockpitReview(unittest.TestCase):
         self.assertNotIn("does NOT support", cr.ADVERSARIAL_SYSTEM_PROMPT)
         self.assertIn("FROZEN AS-IS", cr.ADVERSARIAL_SYSTEM_PROMPT)
         self.assertIn("NEW addition or tuning", cr.ADVERSARIAL_SYSTEM_PROMPT)
+
+    def test_select_system_prompt_scopes_host_tooling_away_from_rom_invariants(self):
+        host_files = [
+            ".github/workflows/kit-tests.yml",
+            "docs/superpowers/specs/design.md",
+            "tools/expressiveos_guard_bot/src/rules.ts",
+            "tools/expressiveos_guard_bot/package-lock.json",
+        ]
+        prompt = cr.select_system_prompt(host_files)
+        self.assertEqual(prompt, cr.HOST_TOOLING_SYSTEM_PROMPT)
+        self.assertNotIn("Play Integrity", prompt)
+        self.assertNotIn("keybox", prompt)
+        self.assertNotIn("RKP", prompt)
+
+        rom_files = ["tools/helper.py", "frameworks/base/services/core/java/Foo.java"]
+        self.assertEqual(cr.select_system_prompt(rom_files), cr.ADVERSARIAL_SYSTEM_PROMPT)
+        self.assertEqual(cr.select_system_prompt([]), cr.ADVERSARIAL_SYSTEM_PROMPT)
+
+    def test_build_diff_packet_prioritizes_runtime_code_and_omits_lockfile_hunks(self):
+        repo = _make_feature_repo(self.td)
+        (repo / "docs").mkdir()
+        (repo / "docs" / "notes.md").write_text("# Doc\n" + ("doc line\n" * 50), encoding="utf-8")
+        (repo / "tools" / "bot" / "src").mkdir(parents=True)
+        (repo / "tools" / "bot" / "src" / "main.ts").write_text("export const ok = true;\n", encoding="utf-8")
+        (repo / "tools" / "bot" / "package-lock.json").write_text('{"lockfileVersion": 3}\n', encoding="utf-8")
+        (repo / "tools" / "bot" / "test").mkdir(parents=True)
+        (repo / "tools" / "bot" / "test" / "main.test.ts").write_text("export const t = 1;\n", encoding="utf-8")
+        _git(repo, "add", ".")
+        _git(repo, "commit", "-m", "mixed files")
+
+        gate = cr.run_deterministic_gates(repo, base_ref="main", cockpit_root=self.cockpit_root)
+        packet, _ = cr._build_diff_packet(repo, "main", "fix/crash-guard", _git(repo, "rev-parse", "HEAD"), gate)
+        idx_code = packet.index("diff --git a/tools/bot/src/main.ts")
+        idx_test = packet.index("diff --git a/tools/bot/test/main.test.ts")
+        idx_doc = packet.index("diff --git a/docs/notes.md")
+        self.assertLess(idx_code, idx_test)
+        self.assertLess(idx_test, idx_doc)
+        self.assertNotIn("diff --git a/tools/bot/package-lock.json", packet)
+        self.assertIn("lockfile diff omitted", packet)
+        self.assertEqual(cr._extract_packet_changed_files(packet), gate.changed_files)
 
 
 if __name__ == "__main__":
