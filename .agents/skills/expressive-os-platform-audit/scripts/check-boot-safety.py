@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Pre-flash static boot-safety & Compose crash gate for ExpressiveOS / EL3.
 
-Catches three classes of runtime-only boot/UI failures before compiling or flashing:
+Catches five classes of runtime-only boot/UI failures before compiling or flashing:
   1. KOTLIN_INIT_BEFORE_PROPERTY:
        References inside a Kotlin `init { ... }` block (including lambdas like
        `applicationScope.launch { ... }` which run synchronously on Dispatchers.Main.immediate)
@@ -17,6 +17,16 @@ Catches three classes of runtime-only boot/UI failures before compiling or flash
        Deprecated no-arg `Handler()` / `new Handler()` / `android.os.Handler()` calls which throw
        RuntimeException ("Can't create handler inside thread that has not called Looper.prepare()")
        when constructed off the main thread (e.g., SystemUIBg LifecycleListeners).
+  4. SETTINGS_MISSING_FOR_USER:
+       Direct `Settings.{System,Secure}.{get,put}{Int,Long,Float,String}(...)` calls inside
+       SystemUI or system_server (`services`) without `ForUser`, which silently read/write
+       user 0 instead of the active/target user on multi-user or work-profile setups.
+       (`Settings.Global.*` is intentionally excluded because Global settings are device-wide
+       and `getIntForUser`/`putIntForUser`/`getLongForUser`/`getFloatForUser` do not exist.)
+  5. REGISTER_RECEIVER_MISSING_EXPORT_FLAG:
+       2-arg `Context.registerReceiver(receiver, filter)` calls without Android 14+/17
+       `RECEIVER_EXPORTED` / `RECEIVER_NOT_EXPORTED` flags (excluding sticky-read `null`
+       receiver calls and non-Context helpers like `BroadcastDispatcher`/`LocalBroadcastManager`).
 
 Usage:
   check-boot-safety.py <path> [<path> ...]
@@ -70,6 +80,20 @@ BARE_HANDLER_RE = re.compile(
     r"(?:^|[^\w.])(?:new\s+)?(?:android\.os\.)?Handler\s*\(\s*\)"
 )
 HANDLER_DECL_PREFIX_RE = re.compile(r"\b(?:class|interface|object|fun|typealias)\s+$")
+SETTINGS_MISSING_FOR_USER_RE = re.compile(
+    r"\b(?:android\.provider\.)?Settings\.(System|Secure)\.(get|put)(Int|Long|Float|String)\s*\("
+)
+PACKAGE_DECL_RE = re.compile(r"^\s*package\s+([A-Za-z_][\w.]*)")
+REGISTER_RECEIVER_RE = re.compile(r"\bregisterReceiver\s*\(")
+REGISTER_RECEIVER_DECL_PREFIX_RE = re.compile(
+    r"\b(?:fun|Intent\??|void|override|public|private|protected|internal|abstract|open|final|static)\s+$"
+)
+REGISTER_RECEIVER_HELPER_SUBSTRS = (
+    "broadcastdispatcher",
+    "localbroadcastmanager",
+)
+SYSTEMUI_OR_SERVICES_PATH_PARTS = frozenset({"SystemUI", "SystemUIGoogle", "services"})
+SYSTEMUI_OR_SERVICES_PKG_PREFIXES = ("com.android.systemui", "com.android.server")
 
 CLASS_MODIFIERS = {
     "public", "private", "protected", "internal", "abstract", "final", "open",
@@ -1163,6 +1187,176 @@ def check_bare_handler(path: str, raw_lines: List[str], clean_lines: List[str]) 
     return violations
 
 
+def _is_systemui_or_services_file(path: str, clean_lines: List[str]) -> bool:
+    norm_parts = set(Path(path).parts)
+    if norm_parts & SYSTEMUI_OR_SERVICES_PATH_PARTS:
+        return True
+    for line in clean_lines[:40]:
+        m = PACKAGE_DECL_RE.match(line)
+        if m:
+            pkg = m.group(1)
+            return any(
+                pkg == pref or pkg.startswith(pref + ".")
+                for pref in SYSTEMUI_OR_SERVICES_PKG_PREFIXES
+            )
+    return False
+
+
+def check_settings_for_user(path: str, raw_lines: List[str], clean_lines: List[str]) -> List[Violation]:
+    """Flag Settings.{System,Secure}.{get,put}{Int,Long,Float,String}(...) without ForUser in SystemUI/services."""
+    if not _is_systemui_or_services_file(path, clean_lines):
+        return []
+    violations: List[Violation] = []
+    for idx, line in enumerate(clean_lines):
+        if WAIVER_MARKER in raw_lines[idx]:
+            continue
+        for m in SETTINGS_MISSING_FOR_USER_RE.finditer(line):
+            table, op, kind = m.group(1), m.group(2), m.group(3)
+            violations.append(
+                Violation(
+                    rule="SETTINGS_MISSING_FOR_USER",
+                    path=path,
+                    line=idx + 1,
+                    message=(
+                        f"`Settings.{table}.{op}{kind}(...)` in SystemUI/services omits explicit user; "
+                        f"use `Settings.{table}.{op}{kind}ForUser(..., userId)`"
+                    ),
+                )
+            )
+    return violations
+
+
+def _split_top_level_args(arg_text: str) -> List[str]:
+    """Split a function call's argument string at top-level commas (ignoring trailing empty arg)."""
+    args: List[str] = []
+    buf: List[str] = []
+    paren = 0
+    bracket = 0
+    brace = 0
+    angle = 0
+    for ch in arg_text:
+        if ch == "(":
+            paren += 1
+        elif ch == ")":
+            paren = max(0, paren - 1)
+        elif ch == "[":
+            bracket += 1
+        elif ch == "]":
+            bracket = max(0, bracket - 1)
+        elif ch == "{":
+            brace += 1
+        elif ch == "}":
+            brace = max(0, brace - 1)
+        elif ch == "<":
+            angle += 1
+        elif ch == ">" and angle > 0:
+            angle -= 1
+
+        if ch == "," and paren == 0 and bracket == 0 and brace == 0 and angle == 0:
+            args.append("".join(buf).strip())
+            buf.clear()
+        else:
+            buf.append(ch)
+    tail = "".join(buf).strip()
+    if tail:
+        args.append(tail)
+    return args
+
+
+def _receiver_before_dot(text: str, dot_pos: int) -> str:
+    """Return receiver expression immediately preceding '.' (or '?.') at dot_pos."""
+    j = dot_pos - 1
+    if j >= 0 and text[j] == "?":
+        j -= 1
+    while j >= 0 and text[j].isspace():
+        j -= 1
+    if j < 0:
+        return ""
+    # Skip balanced call/index suffixes like LocalBroadcastManager.getInstance(ctx)
+    end = j + 1
+    while j >= 0:
+        c = text[j]
+        if c == ")":
+            depth = 1
+            j -= 1
+            while j >= 0 and depth > 0:
+                if text[j] == ")":
+                    depth += 1
+                elif text[j] == "(":
+                    depth -= 1
+                j -= 1
+            continue
+        if c.isalnum() or c in "_.?":
+            j -= 1
+            continue
+        break
+    return text[j + 1 : end]
+
+
+def check_register_receiver_flags(path: str, raw_lines: List[str], clean_lines: List[str]) -> List[Violation]:
+    """Flag 2-arg Context.registerReceiver(receiver, filter) calls missing Android 14+/17 export flags."""
+    full_clean = "\n".join(clean_lines)
+    if "registerReceiver" not in full_clean:
+        return []
+    offsets = _build_line_offsets(clean_lines)
+    violations: List[Violation] = []
+
+    for m in REGISTER_RECEIVER_RE.finditer(full_clean):
+        pos = m.start()
+        open_p = m.end() - 1
+        close_p = _find_matching(full_clean, open_p, "(", ")")
+        if close_p <= open_p or full_clean[close_p] != ")":
+            continue
+
+        start_line = _offset_to_line(offsets, pos)
+        end_line = _offset_to_line(offsets, close_p)
+
+        # Honor waiver on any line spanned by the call.
+        if any(WAIVER_MARKER in raw_lines[ln - 1] for ln in range(start_line, min(end_line, len(raw_lines)) + 1)):
+            continue
+
+        # Skip method/function declarations (`fun registerReceiver(...)`, `Intent registerReceiver(...)`).
+        line_start = offsets[start_line - 1]
+        before_on_line = full_clean[line_start:pos]
+        if REGISTER_RECEIVER_DECL_PREFIX_RE.search(before_on_line):
+            continue
+        after_close = full_clean[close_p + 1 :].lstrip()
+        if after_close.startswith("{") or re.match(r"^throws\b", after_close):
+            continue
+
+        # Skip non-Context 2-arg helpers like BroadcastDispatcher and LocalBroadcastManager.
+        k = pos - 1
+        while k >= 0 and full_clean[k].isspace():
+            k -= 1
+        if k >= 0 and full_clean[k] == ".":
+            recv_expr = _receiver_before_dot(full_clean, k).lower()
+            if any(h in recv_expr for h in REGISTER_RECEIVER_HELPER_SUBSTRS):
+                continue
+
+        args = _split_top_level_args(full_clean[open_p + 1 : close_p])
+        if len(args) != 2:
+            continue
+        # Sticky broadcast read `registerReceiver(null, filter)` does not register a receiver
+        # and does not require RECEIVER_EXPORTED / RECEIVER_NOT_EXPORTED on Android 14+.
+        if args[0] == "null":
+            continue
+
+        violations.append(
+            Violation(
+                rule="REGISTER_RECEIVER_MISSING_EXPORT_FLAG",
+                path=path,
+                line=start_line,
+                message=(
+                    "2-arg `registerReceiver(receiver, filter)` without explicit "
+                    "`Context.RECEIVER_EXPORTED` or `Context.RECEIVER_NOT_EXPORTED` throws "
+                    "SecurityException on Android 14+/17"
+                ),
+            )
+        )
+
+    return violations
+
+
 def scan_file(path: Path) -> List[Violation]:
     if not path.is_file():
         return []
@@ -1187,6 +1381,8 @@ def scan_file(path: Path) -> List[Violation]:
         violations.extend(check_kotlin_init_order(s_path, raw_lines, clean_lines))
         violations.extend(check_compose_subcompose_intrinsic(s_path, raw_lines, clean_lines))
     violations.extend(check_bare_handler(s_path, raw_lines, clean_lines))
+    violations.extend(check_settings_for_user(s_path, raw_lines, clean_lines))
+    violations.extend(check_register_receiver_flags(s_path, raw_lines, clean_lines))
     return violations
 
 

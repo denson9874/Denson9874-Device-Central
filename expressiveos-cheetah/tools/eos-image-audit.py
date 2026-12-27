@@ -24,12 +24,16 @@ build and `check_elf_files: false` modules silently let through:
                    privileged permissions (asserting >=200 parsed permissions).
   5. init-rc-check Run host_init_verifier on 0644-normalized copies of all
                    assembled .rc files (asserting 0 skipped insecure files).
+  6. kmi-check     Verify kernel `utsrelease` (from boot.img or kernel) matches
+                   every `vendor_dlkm` kernel module (.ko) `vermagic` KMI
+                   (enforcing GKI major.minor.patch + androidN + KMI gen parity).
 
 Terminal status line: IMAGE_AUDIT=OK or IMAGE_AUDIT=FAIL.
 """
 import argparse
 import fnmatch
 import glob
+import gzip
 import hashlib
 import os
 import re
@@ -100,6 +104,13 @@ EROFS_TIMEOUT_SEC = 180
 DEAPEX_TIMEOUT_SEC = 60
 AAPT2_TIMEOUT_SEC = 30
 HIV_TIMEOUT_SEC = 60
+LZ4_TIMEOUT_SEC = 30
+
+BOOT_IMG_MAGIC = b'ANDROID!'
+LZ4_MAGIC_STD = b'\x04\x22\x4d\x18'
+LZ4_MAGIC_LEGACY = b'\x02\x21\x4c\x18'
+LINUX_VERSION_RE = re.compile(rb'Linux version (\d+\.\d+\.\d+[^\s\x00]*)')
+GKI_RELEASE_RE = re.compile(r'^(\d+\.\d+)\.(\d+)-(android\d+)(?:-(\d+)(?:-|$)|-|$)')
 
 
 def sha256_file(path):
@@ -1481,6 +1492,286 @@ def cmd_init_rc_check(product_out, host_bin=None, vendor_img=None):
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
+def extract_kernel_from_boot_img(data):
+    """Return raw/compressed kernel payload from an Android boot.img (v0-v4) or raw kernel bytes."""
+    if len(data) < 44 or data[:8] != BOOT_IMG_MAGIC:
+        return data, ''
+    kernel_size, = struct.unpack_from('<I', data, 8)
+    header_version, = struct.unpack_from('<I', data, 40)
+    if header_version >= 3:
+        page_size = 4096
+    else:
+        page_size, = struct.unpack_from('<I', data, 36)
+    if kernel_size == 0 or page_size == 0:
+        return None, f'invalid boot.img header (version={header_version}, kernel_size={kernel_size}, page_size={page_size})'
+    if page_size + kernel_size > len(data):
+        return None, f'truncated boot.img (need {page_size + kernel_size} bytes, have {len(data)})'
+    return data[page_size:page_size + kernel_size], ''
+
+
+def extract_kernel_utsrelease(path):
+    """Extract Linux kernel utsrelease string from boot.img or raw/gzip/lz4 kernel image.
+
+    Returns (utsrelease, error_message).
+    """
+    try:
+        with open(path, 'rb') as f:
+            raw = f.read()
+    except OSError as e:
+        return None, f'failed to read kernel image {path}: {e}'
+
+    payload, err = extract_kernel_from_boot_img(raw)
+    if err:
+        return None, f'{path}: {err}'
+
+    if payload[:2] == b'\x1f\x8b':
+        try:
+            payload = gzip.decompress(payload)
+        except OSError as e:
+            return None, f'{path}: failed to gunzip kernel payload: {e}'
+    elif payload[:4] in (LZ4_MAGIC_STD, LZ4_MAGIC_LEGACY):
+        lz4_bin = shutil.which('lz4')
+        if not lz4_bin:
+            return None, f'{path}: kernel payload is LZ4-compressed but lz4 binary was not found'
+        try:
+            r = subprocess.run(
+                [lz4_bin, '-dc'],
+                input=payload, capture_output=True, timeout=LZ4_TIMEOUT_SEC,
+            )
+        except subprocess.TimeoutExpired:
+            return None, f'{path}: lz4 timed out after {LZ4_TIMEOUT_SEC}s'
+        if r.returncode != 0:
+            err_msg = r.stderr.decode('utf-8', 'replace').strip().splitlines()[:3]
+            return None, f'{path}: lz4 -dc exited {r.returncode}: {"; ".join(err_msg)}'
+        payload = r.stdout
+
+    m = LINUX_VERSION_RE.search(payload)
+    if not m:
+        return None, f'{path}: could not locate "Linux version <utsrelease>" banner in kernel payload'
+    return m.group(1).decode('utf-8', 'replace'), ''
+
+
+def parse_ko_vermagic(path):
+    """Extract vermagic string from an ELF kernel module (.ko) .modinfo section.
+
+    Pure Python (ELF32 & ELF64). Returns vermagic string or None if absent/invalid.
+    """
+    try:
+        with open(path, 'rb') as f:
+            data = f.read()
+    except OSError:
+        return None
+    if len(data) < 64 or data[:4] != ELF_MAGIC:
+        return None
+    ei_class = data[4]
+    ei_data = data[5]
+    if ei_class not in (1, 2) or ei_data not in (1, 2):
+        return None
+    endian = '<' if ei_data == 1 else '>'
+    if ei_class == 2:
+        e_shoff, = struct.unpack_from(endian + 'Q', data, 40)
+        e_shentsize, e_shnum, e_shstrndx = struct.unpack_from(endian + 'HHH', data, 58)
+        sh_fmt = endian + 'IIQQQQIIQQ'
+        sh_min = 64
+    else:
+        e_shoff, = struct.unpack_from(endian + 'I', data, 32)
+        e_shentsize, e_shnum, e_shstrndx = struct.unpack_from(endian + 'HHH', data, 46)
+        sh_fmt = endian + 'IIIIIIIIII'
+        sh_min = 40
+
+    if e_shoff == 0 or e_shnum == 0 or e_shentsize < sh_min or e_shstrndx >= e_shnum:
+        return None
+    if e_shoff + e_shnum * e_shentsize > len(data):
+        return None
+
+    def read_shdr(idx):
+        off = e_shoff + idx * e_shentsize
+        fields = struct.unpack_from(sh_fmt, data, off)
+        # (sh_name, sh_type, sh_flags, sh_addr, sh_offset, sh_size, ...)
+        return fields[0], fields[4], fields[5]
+
+    _, str_off, str_sz = read_shdr(e_shstrndx)
+    if str_off + str_sz > len(data):
+        return None
+    shstrtab = data[str_off:str_off + str_sz]
+
+    for i in range(e_shnum):
+        sh_name, sh_offset, sh_size = read_shdr(i)
+        if sh_name >= len(shstrtab) or sh_offset + sh_size > len(data):
+            continue
+        name_end = shstrtab.find(b'\x00', sh_name)
+        name = shstrtab[sh_name:name_end if name_end != -1 else len(shstrtab)]
+        if name == b'.modinfo':
+            modinfo = data[sh_offset:sh_offset + sh_size]
+            for entry in modinfo.split(b'\x00'):
+                if entry.startswith(b'vermagic='):
+                    val = entry[len(b'vermagic='):].decode('utf-8', 'replace').strip()
+                    return val if val else None
+            return None
+    return None
+
+
+def parse_kmi_release(release_str):
+    """Parse a Linux utsrelease/vermagic release token into structured GKI KMI fields."""
+    m = GKI_RELEASE_RE.match(release_str)
+    if not m:
+        return {'raw': release_str, 'is_gki': False}
+    return {
+        'raw': release_str,
+        'is_gki': True,
+        'major_minor': m.group(1),
+        'patch': m.group(2),
+        'android': m.group(3),
+        'kmi_gen': m.group(4),
+    }
+
+
+def check_kmi_parity(kernel_uts, ko_vermagic, allow_patch_drift=False):
+    """Verify kernel utsrelease matches a .ko module's vermagic KMI.
+
+    Returns (ok, reason).
+    """
+    tokens = ko_vermagic.strip().split()
+    if not tokens:
+        return False, 'empty vermagic'
+    mod_rel = tokens[0]
+    k = parse_kmi_release(kernel_uts)
+    m = parse_kmi_release(mod_rel)
+
+    if k['is_gki'] and m['is_gki']:
+        if k['major_minor'] != m['major_minor'] or k['android'] != m['android']:
+            return (
+                False,
+                f"GKI branch mismatch: kernel {k['major_minor']}-{k['android']} ({kernel_uts}) "
+                f"!= module {m['major_minor']}-{m['android']} ({mod_rel})",
+            )
+        if k['kmi_gen'] is not None and m['kmi_gen'] is not None and k['kmi_gen'] != m['kmi_gen']:
+            return (
+                False,
+                f"GKI KMI generation mismatch: kernel -{k['kmi_gen']} ({kernel_uts}) "
+                f"!= module -{m['kmi_gen']} ({mod_rel})",
+            )
+        if not allow_patch_drift and k['patch'] != m['patch']:
+            return (
+                False,
+                f"GKI kernel patch drift: kernel {k['major_minor']}.{k['patch']} ({kernel_uts}) "
+                f"!= module {m['major_minor']}.{m['patch']} ({mod_rel})",
+            )
+        return True, ''
+
+    if k['is_gki'] != m['is_gki']:
+        return False, f'GKI vs non-GKI release mismatch: kernel {kernel_uts} != module {mod_rel}'
+
+    if kernel_uts != mod_rel:
+        return False, f'non-GKI release mismatch: kernel {kernel_uts} != module {mod_rel}'
+    return True, ''
+
+
+def _resolve_kmi_inputs(product_out, boot_img=None, vendor_dlkm_img=None):
+    """Locate kernel image and vendor_dlkm source (dir or image) under product_out."""
+    k_path = boot_img
+    if not k_path:
+        for cand in ('boot.img', 'kernel'):
+            p = os.path.join(product_out, cand)
+            if os.path.isfile(p):
+                k_path = p
+                break
+
+    dlkm_dir = None
+    dlkm_img = vendor_dlkm_img
+    if not dlkm_img:
+        d = os.path.join(product_out, 'vendor_dlkm')
+        img = os.path.join(product_out, 'vendor_dlkm.img')
+        if os.path.isdir(d):
+            dlkm_dir = d
+        elif os.path.isfile(img):
+            dlkm_img = img
+    return k_path, dlkm_dir, dlkm_img
+
+
+def cmd_kmi_check(product_out, host_bin=None, boot_img=None, vendor_dlkm_img=None, allow_patch_drift=False):
+    """Verify kernel utsrelease matches every vendor_dlkm .ko module's vermagic KMI."""
+    k_path, dlkm_dir, dlkm_img = _resolve_kmi_inputs(product_out, boot_img=boot_img, vendor_dlkm_img=vendor_dlkm_img)
+    if not k_path or not os.path.isfile(k_path):
+        print(
+            f'FAIL: kmi-check could not find boot.img or kernel under {product_out}'
+            + (f' (boot_img={boot_img})' if boot_img else ''),
+            file=sys.stderr,
+        )
+        return False
+
+    kernel_uts, k_err = extract_kernel_utsrelease(k_path)
+    if k_err or not kernel_uts:
+        print(f'FAIL: kmi-check: {k_err}', file=sys.stderr)
+        return False
+
+    tmpdir = tempfile.mkdtemp(prefix='eos_kmi_audit_')
+    try:
+        if dlkm_img:
+            vdest = os.path.join(tmpdir, 'vendor_dlkm_img')
+            os.makedirs(vdest, exist_ok=True)
+            ok_v, err_v = _extract_erofs(dlkm_img, vdest, host_bin)
+            if not ok_v:
+                print(f'FAIL: kmi-check: {err_v}', file=sys.stderr)
+                return False
+            scan_root = vdest
+        elif dlkm_dir:
+            scan_root = dlkm_dir
+        else:
+            print(
+                f'FAIL: kmi-check could not find vendor_dlkm/ or vendor_dlkm.img under {product_out}',
+                file=sys.stderr,
+            )
+            return False
+
+        ko_files = []
+        for dp, dnames, fnames in os.walk(scan_root):
+            dnames.sort()
+            for fn in sorted(fnames):
+                if fn.endswith('.ko'):
+                    fp = os.path.join(dp, fn)
+                    if not os.path.islink(fp):
+                        ko_files.append((os.path.relpath(fp, scan_root), fp))
+
+        if not ko_files:
+            print(f'FAIL: kmi-check found 0 .ko modules in {scan_root}', file=sys.stderr)
+            return False
+
+        missing_vermagic = []
+        mismatches = []
+        for rel, fp in ko_files:
+            vm = parse_ko_vermagic(fp)
+            if not vm:
+                missing_vermagic.append(rel)
+                continue
+            ok_pair, reason = check_kmi_parity(kernel_uts, vm, allow_patch_drift=allow_patch_drift)
+            if not ok_pair:
+                mismatches.append((rel, vm, reason))
+
+        if missing_vermagic:
+            print(f'FAIL: kmi-check: {len(missing_vermagic)} vendor_dlkm .ko module(s) missing .modinfo vermagic:', file=sys.stderr)
+            for rel in missing_vermagic[:30]:
+                print(f'  MISSING_VERMAGIC: vendor_dlkm/{rel}', file=sys.stderr)
+            return False
+
+        if mismatches:
+            print(
+                f'FAIL: kmi-check: {len(mismatches)}/{len(ko_files)} vendor_dlkm .ko module(s) '
+                f'mismatched kernel utsrelease {kernel_uts}:',
+                file=sys.stderr,
+            )
+            for rel, vm, reason in mismatches[:30]:
+                print(f'  KMI_MISMATCH: vendor_dlkm/{rel} ({reason}; vermagic="{vm}")', file=sys.stderr)
+            if len(mismatches) > 30:
+                print(f'  ... and {len(mismatches) - 30} more', file=sys.stderr)
+            return False
+
+        print(f'OK: kmi-check passed (kernel={kernel_uts}, {len(ko_files)} vendor_dlkm .ko modules matched)')
+        return True
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description='ExpressiveOS assembled-image boot-safety auditor')
     sub = ap.add_subparsers(dest='cmd', required=True)
@@ -1517,18 +1808,29 @@ def main(argv=None):
     p_rc.add_argument('--host-bin', default=None, help='Path to out/host/linux-x86/bin')
     p_rc.add_argument('--vendor-img', default=None, help='Optional prebuilt vendor.img (EROFS)')
 
-    p_all = sub.add_parser('all', help='Run mtime-check, blob-parity, elf-closure, privapp-check, and init-rc-check')
+    p_kmi = sub.add_parser('kmi-check', help='Verify kernel utsrelease vs vendor_dlkm .ko vermagic KMI parity')
+    p_kmi.add_argument('product_out')
+    p_kmi.add_argument('--host-bin', default=None, help='Path to out/host/linux-x86/bin')
+    p_kmi.add_argument('--boot-img', default=None, help='Optional explicit boot.img or kernel path')
+    p_kmi.add_argument('--vendor-dlkm-img', default=None, help='Optional prebuilt vendor_dlkm.img (EROFS)')
+    p_kmi.add_argument('--allow-patch-drift', action='store_true', help='Allow GKI kernel minor patch drift within the same major.minor-androidN KMI')
+
+    p_all = sub.add_parser('all', help='Run mtime-check, blob-parity, elf-closure, privapp-check, init-rc-check, and kmi-check')
     p_all.add_argument('product_out')
     p_all.add_argument('--host-bin', default=None)
     p_all.add_argument('--vendor-dir', action='append', default=[])
     p_all.add_argument('--gms-dir', default=None)
     p_all.add_argument('--vendor-img', default=None)
+    p_all.add_argument('--boot-img', default=None)
+    p_all.add_argument('--vendor-dlkm-img', default=None)
     p_all.add_argument('--allow-lib', action='append', default=[])
     p_all.add_argument('--allowlist-file', default=None)
     p_all.add_argument('--no-strict-missing', action='store_true')
     p_all.add_argument('--allow-missing', action='append', default=[])
     p_all.add_argument('--min-fw-perms', type=int, default=200)
     p_all.add_argument('--skip-init-rc', action='store_true')
+    p_all.add_argument('--skip-kmi-check', action='store_true')
+    p_all.add_argument('--allow-kmi-patch-drift', action='store_true')
     all_gms = p_all.add_mutually_exclusive_group()
     all_gms.add_argument('--with-gms', dest='with_gms', action='store_const', const=True, default=None, help='Audit as WITH_GMS=true')
     all_gms.add_argument('--without-gms', dest='with_gms', action='store_const', const=False, default=None, help='Audit as non-GMS (WITH_GMS=false)')
@@ -1550,6 +1852,14 @@ def main(argv=None):
         ok = cmd_privapp_check(args.product_out, args.host_bin, args.vendor_img, args.min_fw_perms)
     elif args.cmd == 'init-rc-check':
         ok = cmd_init_rc_check(args.product_out, args.host_bin, args.vendor_img)
+    elif args.cmd == 'kmi-check':
+        ok = cmd_kmi_check(
+            args.product_out,
+            host_bin=args.host_bin,
+            boot_img=args.boot_img,
+            vendor_dlkm_img=args.vendor_dlkm_img,
+            allow_patch_drift=args.allow_patch_drift,
+        )
     elif args.cmd == 'all':
         mtime_dirs = list(args.vendor_dir) + ([args.gms_dir] if args.gms_dir else [])
         if mtime_dirs:
@@ -1564,6 +1874,18 @@ def main(argv=None):
         ok = cmd_privapp_check(args.product_out, args.host_bin, args.vendor_img, args.min_fw_perms) and ok
         if not args.skip_init_rc:
             ok = cmd_init_rc_check(args.product_out, args.host_bin, args.vendor_img) and ok
+        if not args.skip_kmi_check:
+            k_path, dlkm_dir, dlkm_img = _resolve_kmi_inputs(
+                args.product_out, boot_img=args.boot_img, vendor_dlkm_img=args.vendor_dlkm_img,
+            )
+            if args.boot_img or args.vendor_dlkm_img or (k_path and (dlkm_dir or dlkm_img)):
+                ok = cmd_kmi_check(
+                    args.product_out,
+                    host_bin=args.host_bin,
+                    boot_img=args.boot_img,
+                    vendor_dlkm_img=args.vendor_dlkm_img,
+                    allow_patch_drift=args.allow_kmi_patch_drift,
+                ) and ok
 
     print('IMAGE_AUDIT=OK' if ok else 'IMAGE_AUDIT=FAIL')
     return 0 if ok else 1
