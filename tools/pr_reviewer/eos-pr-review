@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Zero-cost local M1 Pro MLX + The-PR-Agent OSS reviewer launcher.
+# ExpressiveOS AI PR Reviewer launcher (defaults to headless agy Gemini; opt-in MLX & gemini-free fallbacks).
 set -euo pipefail
 
 SOURCE="${BASH_SOURCE[0]}"

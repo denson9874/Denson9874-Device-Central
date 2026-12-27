@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
-"""Unit tests for ExpressiveOS MLX PR Reviewer and Org Deterministic Stability Sweep."""
+"""Unit tests for ExpressiveOS PR Reviewer (agy-gemini default, MLX/gemini-free fallbacks) and Org Deterministic Stability Sweep."""
 
 from __future__ import annotations
 
 import json
 import re
+import subprocess
 import sys
 import tempfile
 import tomllib
 import unittest
 from pathlib import Path
+from unittest import mock
 
 TESTS_DIR = Path(__file__).resolve().parent
 PR_REVIEWER_DIR = TESTS_DIR.parent
@@ -114,7 +116,7 @@ class TestRoutingAndGuards(unittest.TestCase):
         self.assertTrue(epr.is_repo_excluded("ExpressiveOS", "blobs"))
         self.assertFalse(epr.is_repo_excluded("ExpressiveOS", "frameworks_base"))
 
-    def test_private_repo_blocks_gemini_free(self) -> None:
+    def test_private_repo_blocks_gemini_free_but_allows_agy_gemini_and_mlx(self) -> None:
         private_pr = epr.PullRequestRef(
             owner="denson9874",
             repo="expressiveos-feedback",
@@ -125,7 +127,8 @@ class TestRoutingAndGuards(unittest.TestCase):
         )
         with self.assertRaises(ValueError):
             epr.validate_provider_for_pr("gemini-free", private_pr)
-        # Local MLX is allowed for private repos.
+        # Headless agy-gemini (Google AI Ultra) and local MLX are both allowed for private repos.
+        epr.validate_provider_for_pr("agy-gemini", private_pr)
         epr.validate_provider_for_pr("mlx", private_pr)
 
     def test_state_deduplication(self) -> None:
@@ -255,10 +258,21 @@ class TestStaticPreScanAndSweep(unittest.TestCase):
             next_pr = epr.PullRequestRef(**{**pr.__dict__, "head_sha": "bbbb2222"})
             self.assertTrue(epr.should_review_pr(next_pr, reloaded))
 
-    def test_launchd_plist_template_has_unbuffered_and_120s_idle_unload(self) -> None:
+    def test_launchd_plist_template_uses_provider_model_interval_and_unbuffered(self) -> None:
         plist_text = (PR_REVIEWER_DIR / "org.expressiveos.pr-reviewer.plist.tmpl").read_text(encoding="utf-8")
         self.assertIn("<key>PYTHONUNBUFFERED</key>", plist_text)
-        self.assertIn("<string>120</string>", plist_text)
+        self.assertIn("<string>--provider</string>", plist_text)
+        self.assertIn("<string>__PROVIDER__</string>", plist_text)
+        self.assertIn("<string>--model</string>", plist_text)
+        self.assertIn("<string>__MODEL__</string>", plist_text)
+        self.assertIn("<string>--interval</string>", plist_text)
+        self.assertIn("<string>180</string>", plist_text)
+        self.assertNotIn("--idle-unload", plist_text)
+
+        install_script = (PR_REVIEWER_DIR / "install-launchd.sh").read_text(encoding="utf-8")
+        self.assertIn('PROVIDER="agy-gemini"', install_script)
+        self.assertIn('MODEL="gemini-4-carbon-low"', install_script)
+        self.assertIn('INTERVAL="180"', install_script)
 
     def test_sweep_filters_aosp_public_testkeys_and_benchmarks_but_keeps_real_secrets(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -288,6 +302,287 @@ class TestStaticPreScanAndSweep(unittest.TestCase):
                     "overlay/broken_overlay.xml",
                 },
             )
+
+
+class TestAgyGeminiProvider(unittest.TestCase):
+    def test_default_provider_and_model_resolution(self) -> None:
+        args = epr.build_arg_parser().parse_args([])
+        self.assertEqual(args.provider, "agy-gemini")
+        self.assertEqual(epr.resolve_agy_model(args.agy_model, args.model), "gemini-4-carbon-low")
+        # Deep-audit override via --agy-model or --model still supported
+        self.assertEqual(epr.resolve_agy_model("gemini-4-carbon-high", "other"), "gemini-4-carbon-high")
+        self.assertEqual(epr.resolve_agy_model(None, "gemini-4-carbon-high"), "gemini-4-carbon-high")
+        # Opt-in MLX & gemini-free defaults remain intact
+        self.assertEqual(epr.resolve_mlx_model(None), "mlx-community/Qwen2.5-Coder-7B-Instruct-4bit")
+        self.assertEqual(epr.resolve_mlx_model("14b"), "mlx-community/Qwen2.5-Coder-14B-Instruct-4bit")
+        self.assertEqual(epr.resolve_gemini_free_model(None), epr.DEFAULT_GEMINI_FREE_MODEL)
+
+    def test_diff_chunking_enforces_38kb_and_680_line_limits(self) -> None:
+        # Build a large multi-file diff exceeding both 38 KB and 680 lines
+        file_a = "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1,1 +1,800 @@\n" + (
+            "+x = 'abcdef0123456789' * 4\n" * 800
+        )
+        file_b = "diff --git a/b.py b/b.py\n--- a/b.py\n+++ b/b.py\n@@ -1,1 +1,400 @@\n" + (
+            ("+" + ("z" * 180) + "\n") * 400
+        )
+        chunks = epr.split_diff_into_chunks(file_a + file_b)
+        self.assertGreaterEqual(len(chunks), 4)
+        for chunk in chunks:
+            self.assertLessEqual(len(chunk.encode("utf-8")), epr.AGY_DIFF_CHUNK_MAX_BYTES)
+            self.assertLessEqual(len(chunk.splitlines()), epr.AGY_DIFF_CHUNK_MAX_LINES)
+            self.assertTrue(chunk.strip())
+
+        # Empty diff yields no chunks
+        self.assertEqual(epr.split_diff_into_chunks("   \n\n"), [])
+
+    def test_build_agy_command_follows_rule_9_flags(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="eos-test-bundle-") as td:
+            bundle = Path(td)
+            cmd = epr.build_agy_command(
+                agy_bin=Path("/Users/densond/.local/bin/agy"),
+                model="gemini-4-carbon-high",
+                prompt="Review the bundle files.",
+                bundle_dir=bundle,
+                print_timeout=240,
+            )
+        self.assertEqual(cmd[0], "/Users/densond/.local/bin/agy")
+        self.assertNotIn("--mode", cmd)
+        self.assertNotIn("plan", cmd)
+        self.assertIn("--model", cmd)
+        self.assertEqual(cmd[cmd.index("--model") + 1], "gemini-4-carbon-high")
+        self.assertIn("--sandbox", cmd)
+        self.assertIn("--dangerously-skip-permissions", cmd)
+        self.assertIn("--disable-slash-commands", cmd)
+        self.assertIn("--add-dir", cmd)
+        self.assertEqual(cmd[cmd.index("--add-dir") + 1], str(bundle))
+        self.assertIn("--output-format", cmd)
+        self.assertEqual(cmd[cmd.index("--output-format") + 1], "stream-json")
+        self.assertIn("--print-timeout", cmd)
+        self.assertEqual(cmd[cmd.index("--print-timeout") + 1], "240s")
+        self.assertTrue(cmd[-1].startswith("-p="))
+
+        with self.assertRaises(ValueError):
+            epr.build_agy_command(
+                agy_bin=Path("/Users/densond/.local/bin/agy"),
+                model="gemini-4-carbon-high",
+                prompt="x" * (epr.AGY_PROMPT_MAX_BYTES + 100),
+            )
+
+    def test_parse_agy_stream_json_success_and_errors(self) -> None:
+        # Nested result schema (real agy CLI output)
+        ndjson_nested = "\n".join(
+            [
+                json.dumps({"event": "init", "init": {"model": "gemini-4-carbon-high"}}),
+                json.dumps({"event": "step_update", "step_update": {"step_type": "agent_response", "text_delta": "Hi"}}),
+                json.dumps(
+                    {
+                        "event": "result",
+                        "result": {
+                            "status": "SUCCESS",
+                            "response": "## Summary\n- Clean diff.\n",
+                        },
+                    }
+                ),
+            ]
+        )
+        self.assertEqual(epr.parse_agy_stream_json(ndjson_nested), "## Summary\n- Clean diff.")
+
+        # Flat result schema fallback
+        ndjson_flat = json.dumps({"event": "result", "status": "SUCCESS", "response": "GEMINI_OK\n"})
+        self.assertEqual(epr.parse_agy_stream_json(ndjson_flat), "GEMINI_OK")
+
+        # Non-SUCCESS status raises
+        ndjson_fail = json.dumps({"event": "result", "result": {"status": "ERROR", "error": "quota exceeded"}})
+        with self.assertRaises(RuntimeError):
+            epr.parse_agy_stream_json(ndjson_fail)
+
+        # Missing result event raises
+        with self.assertRaises(RuntimeError):
+            epr.parse_agy_stream_json(json.dumps({"event": "init"}) + "\n")
+
+        # Sanitizer strips any accidental mermaid blocks and /tmp file:// links
+        dirty_md = (
+            "## Summary\nSee [summary.md](file:///tmp/eos-pr-bundle-123/summary.md)\n"
+            "```mermaid\ngraph TD;\nA-->B\n```\n## Verdict\nAPPROVE\n"
+        )
+        clean_md = epr.sanitize_review_markdown(dirty_md)
+        self.assertNotIn("mermaid", clean_md.lower())
+        self.assertNotIn("file:///tmp", clean_md)
+        self.assertIn("`summary.md`", clean_md)
+        self.assertIn("## Verdict", clean_md)
+
+    def test_agy_doctor_runs_in_isolated_tmp_cwd_with_timeout(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            fake_agy = Path(td) / "agy"
+            fake_agy.write_text("#!/bin/sh\n", encoding="utf-8")
+            captured: dict[str, object] = {}
+
+            def fake_run_cmd(cmd, *, timeout, env=None, cwd=None, input_text=None, check=False):
+                captured["cmd"] = list(cmd)
+                captured["timeout"] = timeout
+                captured["cwd"] = cwd
+                stdout = json.dumps(
+                    {"event": "result", "result": {"status": "SUCCESS", "response": "GEMINI_OK\n"}}
+                )
+                return subprocess.CompletedProcess(cmd, 0, stdout=stdout, stderr="")
+
+            with mock.patch.object(epr, "run_cmd", side_effect=fake_run_cmd):
+                rc, diag = epr.run_agy_doctor(agy_bin=fake_agy, model="gemini-4-carbon-high", print_timeout=45)
+
+            self.assertEqual(rc, 0)
+            self.assertIn("GEMINI_OK", diag)
+            self.assertEqual(captured["timeout"], 75)
+            cwd_path = Path(str(captured["cwd"]))
+            self.assertTrue(cwd_path.name.startswith("eos-agy-cwd-"))
+            self.assertIn("/tmp", str(cwd_path))
+            cmd_list = captured["cmd"]
+            self.assertIn("--output-format", cmd_list)
+            self.assertIn("stream-json", cmd_list)
+            self.assertTrue(any(str(a).startswith("-p=") and "GEMINI_OK" in str(a) for a in cmd_list))
+
+    def test_agy_dry_run_and_persistent_comment_upsert(self) -> None:
+        pr = epr.PullRequestRef(
+            owner="denson9874",
+            repo="Denson9874-Device-Central",
+            number=216,
+            url="https://github.com/denson9874/Denson9874-Device-Central/pull/216",
+            head_sha="abcdef1234567890",
+            is_draft=True,
+            is_private=True,
+            title="Test PR",
+        )
+        sample_diff = (
+            "diff --git a/foo.py b/foo.py\n"
+            "--- a/foo.py\n"
+            "+++ b/foo.py\n"
+            "@@ -1,1 +1,2 @@\n"
+            " x = 1\n"
+            "+y = 2\n"
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            fake_agy = root / "agy"
+            fake_agy.write_text("#!/bin/sh\n", encoding="utf-8")
+            out_dir = root / "dry-run"
+            seen_bundle_files: list[str] = []
+            seen_cwd: list[str] = []
+
+            def fake_run_cmd(cmd, *, timeout, env=None, cwd=None, input_text=None, check=False):
+                if str(cmd[0]) == str(fake_agy):
+                    seen_cwd.append(str(cwd))
+                    add_dir = Path(cmd[cmd.index("--add-dir") + 1])
+                    seen_bundle_files.extend(sorted(p.name for p in add_dir.iterdir()))
+                    stdout = json.dumps(
+                        {
+                            "event": "result",
+                            "result": {
+                                "status": "SUCCESS",
+                                "response": "## Summary\n- Safe change.\n\n## Verdict\n`APPROVE` — clean.\n",
+                            },
+                        }
+                    )
+                    return subprocess.CompletedProcess(cmd, 0, stdout=stdout, stderr="")
+                raise AssertionError(f"Unexpected subprocess call in dry-run: {cmd}")
+
+            with (
+                mock.patch.object(epr, "fetch_pr_view_metadata", return_value={"title": "Test PR", "files": []}),
+                mock.patch.object(epr, "fetch_pr_unified_diff", return_value=sample_diff),
+                mock.patch.object(epr, "fetch_pr_changed_text_files", return_value={}),
+                mock.patch.object(epr, "run_cmd", side_effect=fake_run_cmd),
+            ):
+                rc = epr.review_single_pr(
+                    pr,
+                    provider="agy-gemini",
+                    mlx_model="7b",
+                    mlx_manager=None,
+                    github_token="",
+                    commands=["review"],
+                    dry_run=True,
+                    static_scan=True,
+                    explicit_profile=None,
+                    output_dir=out_dir,
+                    venv_dir=root / "unused-venv",
+                    agy_model="gemini-4-carbon-high",
+                    agy_bin=fake_agy,
+                    print_timeout=180,
+                )
+
+            self.assertEqual(rc, 0)
+            self.assertIn("summary.md", seen_bundle_files)
+            self.assertIn("profile-instructions.txt", seen_bundle_files)
+            self.assertIn("static-findings.txt", seen_bundle_files)
+            self.assertIn("diff_part_01.patch", seen_bundle_files)
+            self.assertTrue(any("eos-agy-cwd-" in c for c in seen_cwd))
+            dry_file = out_dir / "denson9874__Denson9874-Device-Central__216.md"
+            self.assertTrue(dry_file.is_file())
+            content = dry_file.read_text(encoding="utf-8")
+            self.assertIn(epr.AGY_REVIEW_COMMENT_MARKER, content)
+            self.assertIn("gemini-4-carbon-high", content)
+            self.assertIn("## Verdict", content)
+
+        # Upsert test: first call creates via `gh pr comment`, second updates in place via PATCH
+        calls: list[list[str]] = []
+
+        def fake_gh_create(cmd, *, timeout, env=None, cwd=None, input_text=None, check=False):
+            calls.append(list(cmd))
+            if cmd[:2] == ["gh", "api"]:
+                return subprocess.CompletedProcess(cmd, 0, stdout="[[]]", stderr="")
+            return subprocess.CompletedProcess(cmd, 0, stdout="https://github.com/comment/1", stderr="")
+
+        with mock.patch.object(epr, "run_cmd", side_effect=fake_gh_create):
+            action, cid = epr.upsert_pr_review_comment(pr, f"{epr.AGY_REVIEW_COMMENT_MARKER}\nhello")
+        self.assertEqual(action, "created")
+        self.assertIsNone(cid)
+        self.assertTrue(any(c[:3] == ["gh", "pr", "comment"] for c in calls))
+
+        patch_calls: list[tuple[list[str], str | None]] = []
+
+        def fake_gh_update(cmd, *, timeout, env=None, cwd=None, input_text=None, check=False):
+            patch_calls.append((list(cmd), input_text))
+            if "-X" not in cmd:
+                existing = [[{"id": 9991, "body": f"{epr.AGY_REVIEW_COMMENT_MARKER}\nold review"}]]
+                return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(existing), stderr="")
+            return subprocess.CompletedProcess(cmd, 0, stdout='{"id": 9991}', stderr="")
+
+        with mock.patch.object(epr, "run_cmd", side_effect=fake_gh_update):
+            action2, cid2 = epr.upsert_pr_review_comment(pr, f"{epr.AGY_REVIEW_COMMENT_MARKER}\nnew review")
+        self.assertEqual(action2, "updated")
+        self.assertEqual(cid2, 9991)
+        self.assertTrue(any("issues/comments/9991" in " ".join(c) for c, _ in patch_calls))
+
+    def test_agy_diff_file_mode_writes_markdown_without_github_calls(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            fake_agy = root / "agy"
+            fake_agy.write_text("#!/bin/sh\n", encoding="utf-8")
+            patch_path = root / "local.patch"
+            patch_path.write_text("diff --git a/a.py b/a.py\n+print(1)\n", encoding="utf-8")
+            out_path = root / "out.md"
+
+            def fake_run_cmd(cmd, *, timeout, env=None, cwd=None, input_text=None, check=False):
+                self.assertEqual(str(cmd[0]), str(fake_agy))
+                stdout = json.dumps(
+                    {"event": "result", "result": {"status": "SUCCESS", "response": "## Summary\n- Local diff OK.\n"}}
+                )
+                return subprocess.CompletedProcess(cmd, 0, stdout=stdout, stderr="")
+
+            with mock.patch.object(epr, "run_cmd", side_effect=fake_run_cmd):
+                rc = epr.main(
+                    [
+                        "--diff-file",
+                        str(patch_path),
+                        "--output",
+                        str(out_path),
+                        "--agy-bin",
+                        str(fake_agy),
+                        "--profile",
+                        "device-central",
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            self.assertTrue(out_path.is_file())
+            self.assertIn("Local diff OK.", out_path.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

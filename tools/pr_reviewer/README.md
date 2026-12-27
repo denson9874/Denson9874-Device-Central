@@ -1,6 +1,6 @@
-# ExpressiveOS Zero-Cost AI PR & Stability Reviewer (M1 Pro MLX + PR-Agent OSS)
+# ExpressiveOS AI PR & Stability Reviewer (`eos-pr-review`)
 
-Runs **The-PR-Agent/pr-agent (`v0.51.0`)** locally on Apple Silicon MLX (`mlx_lm.server`) paired with ExpressiveOS's deterministic Android 17 stability checks (`check-boot-safety.py`, XML well-formedness, secret-file hygiene, and `extra_risky_shapes`) across all repositories in:
+Runs automated PR and unified-diff reviews paired with ExpressiveOS's deterministic Android 17 stability checks (`check-boot-safety.py`, XML well-formedness, secret-file hygiene, and org-specific checklists) across all repositories in:
 
 - `ExpressiveOS` (excluding `ExpressiveOS/blobs`)
 - `ExpressiveOS-Devices`
@@ -9,51 +9,56 @@ Runs **The-PR-Agent/pr-agent (`v0.51.0`)** locally on Apple Silicon MLX (`mlx_lm
 - `denson9874/ExpressiveLauncher`
 - `denson9874/expressiveos_ota`
 
-Zero paid LLM subscriptions, zero cloud hosting, zero inbound ports, and zero `.github/workflows/*.yml` files polluting upstream AOSP/ASB forks.
+Defaults to **headless `agy` Gemini** (`--provider agy-gemini`, default model `gemini-4-carbon-low` for fast ~25s multi-chunk reviews; pass `--agy-model gemini-4-carbon-high` for deep audits) using Daryl's Google AI Ultra Antigravity session — zero standalone `GEMINI_API_KEY`, zero local MLX RAM overhead, works on both public and private repos, pre-splits large diffs into `<=38 KB` / `<=680`-line bundle chunks, runs `agy` from an isolated `/tmp` CWD (`--sandbox --dangerously-skip-permissions --disable-slash-commands --add-dir <bundle> --output-format stream-json --print-timeout <Ns> -p=...`), and updates a single persistent PR comment (`<!-- eos-pr-review-gemini -->`) with zero broken Mermaid diagrams.
 
-## Setup
+Opt-in local `--provider mlx` (`mlx_lm.server` + The-PR-Agent `v0.51.0`) and public-only `--provider gemini-free` remain available as fallbacks.
+
+## Setup & Health Check
 
 ```bash
-# Install PR-Agent v0.51.0 venv, link ~/.local/bin/eos-pr-review, and warm Qwen2.5-Coder-7B-4bit (~4.5 GB)
-tools/pr_reviewer/setup-mlx-reviewer.sh
+# Link ~/.local/bin/eos-pr-review and install optional LaunchAgent watcher (agy-gemini default)
+tools/pr_reviewer/install-launchd.sh
 
-# Verify MLX + PR-Agent handshake
+# Verify headless agy Gemini (runs a fast 1-token GEMINI_OK smoke test)
 eos-pr-review doctor
 ```
 
 ## Usage
 
 ```bash
-# Review a single Draft/Open PR (posts /describe Mermaid walkthrough + inline /review with committable fixes)
+# Review a single Draft/Open PR (creates/updates single <!-- eos-pr-review-gemini --> bot comment)
 eos-pr-review https://github.com/ExpressiveOS-Devices/device_google_husky/pull/12
 
-# Dry-run a PR review to local Markdown without posting to GitHub
+# Dry-run a PR review to ~/.cache/eos-pr-review/dry-run/<owner>__<repo>__<num>.md without posting
 eos-pr-review --dry-run https://github.com/ExpressiveOS/frameworks_base/pull/42
 
 # Review every unreviewed/updated open & Draft PR across all Expressive orgs + Device Central
 eos-pr-review --all-open
 
-# Review a local unified diff before pushing a branch
+# Review a local unified diff before pushing a branch (never posts to GitHub)
 git diff origin/main > /tmp/my.patch
 eos-pr-review --diff-file /tmp/my.patch --profile expressiveos
 
-# Switch to 14B MLX model when you have more RAM headroom
-eos-pr-review --model 14b https://github.com/ExpressiveOS/packages_apps_Settings/pull/19
+# Override Gemini model via --agy-model or --model (e.g. high-reasoning deep audit)
+eos-pr-review --agy-model gemini-4-carbon-high --dry-run https://github.com/ExpressiveOS/packages_apps_Settings/pull/19
 
-# Optional $0 Google AI Studio free-tier fallback for huge public-repo diffs (>32k tokens)
+# Opt-in local M1 Pro MLX + PR-Agent fallback (requires setup-mlx-reviewer.sh + mlx-lm)
+eos-pr-review --provider mlx --model 7b https://github.com/ExpressiveOS/packages_apps_Settings/pull/19
+
+# Opt-in $0 Google AI Studio free-tier fallback (public repos only)
 GEMINI_API_KEY=... eos-pr-review --provider gemini-free https://github.com/ExpressiveOS/frameworks_base/pull/42
 ```
 
-> Private repositories are automatically blocked from `--provider gemini-free` so private code never leaves your Mac.
+> Private repositories are allowed for `--provider agy-gemini` (Google AI Ultra session) and `--provider mlx`, and remain automatically blocked for `--provider gemini-free`.
 
-## Optional Background Watcher (`launchd`)
+## Background Watcher (`launchd`)
 
-Polls open/Draft PRs every 3 minutes while your Mac is awake, deduplicates by `(repo, pr_number, head_sha)`, and unloads `mlx_lm.server` after 10 minutes of inactivity to free unified RAM:
+Polls open/Draft PRs every 3 minutes while your Mac is awake and deduplicates by `(repo, pr_number, head_sha)`:
 
 ```bash
-# Install and start
-tools/pr_reviewer/setup-mlx-reviewer.sh --skip-model --install-launchd
+# Install and start (runs: eos-pr-review --watch --provider agy-gemini --model gemini-4-carbon-low --interval 180)
+tools/pr_reviewer/install-launchd.sh
 
 # Stop and remove
-tools/pr_reviewer/setup-mlx-reviewer.sh --uninstall-launchd
+tools/pr_reviewer/install-launchd.sh --uninstall
 ```

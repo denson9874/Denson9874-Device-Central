@@ -10,6 +10,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -337,11 +338,12 @@ def _run_mlx_eval(
 def build_default_reviewer_cmd(
     caller_harness: str,
     packet_path: Optional[Path] = None,
-    reviewer: str = "mlx",
+    reviewer: str = "gemini",
     mlx_model: str = DEFAULT_MLX_MODEL,
     mlx_host: str = DEFAULT_MLX_HOST,
     mlx_port: int = DEFAULT_MLX_PORT,
     timeout_sec: int = 360,
+    repo_path: Optional[Path] = None,
 ) -> List[str]:
     mode = reviewer.strip().lower()
     if mode == "mlx":
@@ -366,10 +368,10 @@ def build_default_reviewer_cmd(
     if mode == "claude":
         target_model = "claude-opus-5-5-high"
     elif mode == "gemini":
-        target_model = "gemini-4-carbon-high"
+        target_model = "gemini-4-carbon-low"
     else:
         is_claude_caller = caller_harness.strip().lower() == "claude"
-        target_model = "gemini-4-carbon-high" if is_claude_caller else "claude-opus-5-5-high"
+        target_model = "gemini-4-carbon-low" if is_claude_caller else "claude-opus-5-5-high"
 
     loc_hint = (
         f"Read the complete git diff review packet at `{packet_path}` and inspect any referenced files in this repository as needed."
@@ -382,18 +384,35 @@ def build_default_reviewer_cmd(
         "You are being invoked BY `cockpit-review.sh` as the independent opposite-model auditor. "
         "Perform the real code review now and return ONLY valid JSON matching `--json-schema`."
     )
-    return [
+    cmd: List[str] = [
         str(DEFAULT_AGY_BIN),
         "--model",
         target_model,
         "--sandbox",
+        "--dangerously-skip-permissions",
         "--disable-slash-commands",
-        "--output-format",
-        "json",
-        "--json-schema",
-        json.dumps(REVIEW_JSON_SCHEMA),
-        f"-p={full_prompt}",
     ]
+    add_dirs: List[str] = []
+    if packet_path is not None:
+        add_dirs.append(str(packet_path.resolve().parent))
+    if repo_path is not None:
+        repo_str = str(repo_path.resolve())
+        if repo_str not in add_dirs:
+            add_dirs.append(repo_str)
+    for d in add_dirs:
+        cmd.extend(["--add-dir", d])
+    cmd.extend(
+        [
+            "--output-format",
+            "json",
+            "--print-timeout",
+            f"{max(10, int(timeout_sec))}s",
+            "--json-schema",
+            json.dumps(REVIEW_JSON_SCHEMA),
+            f"-p={full_prompt}",
+        ]
+    )
+    return cmd
 
 
 def resolve_default_base_ref(repo: Path) -> str:
@@ -761,7 +780,7 @@ def run_review(
     timeout_sec: int = 360,
     packet_only: bool = False,
     cockpit_root: Path = DEFAULT_COCKPIT_ROOT,
-    reviewer: str = "mlx",
+    reviewer: str = "gemini",
     mlx_model: str = DEFAULT_MLX_MODEL,
     mlx_host: str = DEFAULT_MLX_HOST,
     mlx_port: int = DEFAULT_MLX_PORT,
@@ -779,9 +798,9 @@ def run_review(
     elif reviewer_mode == "claude":
         reviewer_harness = "claude"
     elif reviewer_mode == "gemini":
-        reviewer_harness = "antigravity"
+        reviewer_harness = "agy-gemini"
     else:
-        reviewer_harness = "claude" if caller_harness.lower() != "claude" else "antigravity"
+        reviewer_harness = "claude" if caller_harness.lower() != "claude" else "agy-gemini"
     gate = run_deterministic_gates(repo, base_ref=base_ref, cockpit_root=cockpit_root)
 
     rep_dir = repo / ".reference" / "reports"
@@ -864,19 +883,32 @@ def run_review(
         mlx_host=mlx_host,
         mlx_port=mlx_port,
         timeout_sec=timeout_sec,
+        repo_path=repo,
     )
 
+    use_isolated_tmp_cwd = reviewer_cmd is None and reviewer_mode != "mlx"
+    tmp_cwd_ctx = (
+        tempfile.TemporaryDirectory(
+            prefix="eos-cockpit-agy-",
+            dir="/tmp" if Path("/tmp").is_dir() else None,
+        )
+        if use_isolated_tmp_cwd
+        else None
+    )
     try:
+        run_cwd = tmp_cwd_ctx.name if tmp_cwd_ctx is not None else str(repo)
         proc = subprocess.run(
             cmd,
-            input=packet,
-            cwd=str(repo),
+            input=None if use_isolated_tmp_cwd else packet,
+            cwd=run_cwd,
             capture_output=True,
             text=True,
             timeout=timeout_sec,
             check=False,
         )
     except subprocess.TimeoutExpired:
+        if tmp_cwd_ctx is not None:
+            tmp_cwd_ctx.cleanup()
         card = Scorecard(
             repo=repo.name,
             branch=branch,
@@ -897,6 +929,8 @@ def run_review(
         _write_scorecard_files(repo, cockpit_root, card)
         return card
     except OSError as exc:
+        if tmp_cwd_ctx is not None:
+            tmp_cwd_ctx.cleanup()
         card = Scorecard(
             repo=repo.name,
             branch=branch,
@@ -916,6 +950,9 @@ def run_review(
         )
         _write_scorecard_files(repo, cockpit_root, card)
         return card
+    finally:
+        if tmp_cwd_ctx is not None:
+            tmp_cwd_ctx.cleanup()
 
     if proc.returncode != 0:
         raw_err = proc.stderr.strip() or proc.stdout.strip() or f"exit {proc.returncode}"
@@ -994,12 +1031,12 @@ def run_review(
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description="ExpressiveOS Adversarial Review & Scorecard Runner (Local MLX PR-Agent Default)")
+    parser = argparse.ArgumentParser(description="ExpressiveOS Adversarial Review & Scorecard Runner (Headless agy Gemini Default)")
     parser.add_argument("--repo", default=os.getcwd(), help="Target git repository path (default: CWD)")
     parser.add_argument("--base", default="", help="Base git ref (default: auto-detect origin/main or origin/expressiveos-2.0)")
     parser.add_argument("--caller-harness", default="")
     parser.add_argument("--cockpit-root", default=str(DEFAULT_COCKPIT_ROOT))
-    parser.add_argument("--reviewer", choices=("mlx", "claude", "gemini"), default="mlx", help="Reviewer backend (default: local mlx)")
+    parser.add_argument("--reviewer", choices=("gemini", "mlx", "claude"), default="gemini", help="Reviewer backend (default: agy gemini)")
     parser.add_argument("--mlx-model", default=os.environ.get("EOS_MLX_MODEL", DEFAULT_MLX_MODEL))
     parser.add_argument("--mlx-host", default=os.environ.get("EOS_MLX_HOST", DEFAULT_MLX_HOST))
     parser.add_argument("--mlx-port", type=int, default=int(os.environ.get("EOS_MLX_PORT", str(DEFAULT_MLX_PORT))))

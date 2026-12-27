@@ -6,7 +6,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 VENV_DIR="${EOS_PR_AGENT_VENV:-$HOME/.local/share/eos-pr-agent/.venv}"
 PR_AGENT_TAG="${EOS_PR_AGENT_TAG:-v0.51.0}"
-MODEL_PRESET="7b"
+PROVIDER="agy-gemini"
+MODEL_PRESET=""
 INSTALL_LAUNCHD=0
 UNINSTALL_LAUNCHD=0
 SKIP_MODEL=0
@@ -15,16 +16,21 @@ PLIST_DEST="$HOME/Library/LaunchAgents/org.expressiveos.pr-reviewer.plist"
 usage() {
   cat <<'EOF'
 Usage: setup-mlx-reviewer.sh [options]
-  --model <7b|14b|repo-id>   MLX model to warm in HF cache (default: 7b)
-  --skip-model               Skip pre-downloading MLX model weights
-  --install-launchd          Install optional macOS LaunchAgent watcher
-  --uninstall-launchd        Unload and remove macOS LaunchAgent watcher
-  -h, --help                 Show help
+  --provider <agy-gemini|mlx>  LaunchAgent provider (default: agy-gemini)
+  --model <model|7b|14b>       Model to warm/configure (default: gemini-4-carbon-low or 7b for mlx)
+  --skip-model                 Skip pre-downloading MLX model weights
+  --install-launchd            Install optional macOS LaunchAgent watcher
+  --uninstall-launchd          Unload and remove macOS LaunchAgent watcher
+  -h, --help                   Show help
 EOF
 }
 
 while [ $# -gt 0 ]; do
   case "$1" in
+    --provider)
+      PROVIDER="$2"
+      shift 2
+      ;;
     --model)
       MODEL_PRESET="$2"
       shift 2
@@ -78,10 +84,11 @@ chmod +x "${SCRIPT_DIR}/eos-pr-review" "${SCRIPT_DIR}/eos_pr_review.py"
 echo "[2/3] Linked $HOME/.local/bin/eos-pr-review -> ${SCRIPT_DIR}/eos-pr-review"
 
 if [ "$SKIP_MODEL" -eq 0 ]; then
-  case "$MODEL_PRESET" in
+  MLX_PRESET="${MODEL_PRESET:-7b}"
+  case "$MLX_PRESET" in
     7b) MODEL_ID="mlx-community/Qwen2.5-Coder-7B-Instruct-4bit" ;;
     14b) MODEL_ID="mlx-community/Qwen2.5-Coder-14B-Instruct-4bit" ;;
-    *) MODEL_ID="$MODEL_PRESET" ;;
+    *) MODEL_ID="$MLX_PRESET" ;;
   esac
   MLX_BIN="${HOME}/.local/bin/mlx_lm.server"
   if [ ! -x "$MLX_BIN" ]; then
@@ -94,17 +101,14 @@ if [ "$SKIP_MODEL" -eq 0 ]; then
 fi
 
 if [ "$INSTALL_LAUNCHD" -eq 1 ]; then
-  mkdir -p "$HOME/Library/LaunchAgents" "$HOME/.cache/eos-pr-review"
-  python3 -B - "$SCRIPT_DIR/org.expressiveos.pr-reviewer.plist.tmpl" "$PLIST_DEST" "$HOME" "$MODEL_PRESET" <<'PY'
-import pathlib, sys
-tmpl, dest, home, model = sys.argv[1:5]
-text = pathlib.Path(tmpl).read_text(encoding="utf-8")
-text = text.replace("__HOME__", home).replace("__MODEL__", model)
-pathlib.Path(dest).write_text(text, encoding="utf-8")
-PY
-  launchctl bootout "gui/$(id -u)" "$PLIST_DEST" 2>/dev/null || true
-  launchctl bootstrap "gui/$(id -u)" "$PLIST_DEST"
-  echo "Installed & started LaunchAgent: $PLIST_DEST"
+  if [ -n "$MODEL_PRESET" ]; then
+    LAUNCHD_MODEL="$MODEL_PRESET"
+  elif [ "$PROVIDER" = "mlx" ]; then
+    LAUNCHD_MODEL="7b"
+  else
+    LAUNCHD_MODEL="gemini-4-carbon-low"
+  fi
+  "${SCRIPT_DIR}/install-launchd.sh" --provider "$PROVIDER" --model "$LAUNCHD_MODEL"
 fi
 
 echo "Done. Run: eos-pr-review doctor"

@@ -194,7 +194,7 @@ class TestCockpitReview(unittest.TestCase):
         )
         self.assertEqual(card.verdict, "GO")
         self.assertFalse(card.dirty)
-        self.assertEqual(card.reviewer_harness, "mlx-pr-agent")
+        self.assertEqual(card.reviewer_harness, "agy-gemini")
 
         md_path = repo / ".reference" / "reports" / "latest-scorecard.md"
         self.assertTrue(md_path.is_file())
@@ -204,12 +204,13 @@ class TestCockpitReview(unittest.TestCase):
         self.assertIn("VERDICT: GO", md_text)
 
         hook_mod = _load_hook_mod()
-        ok, msg = hook_mod.verify_merge_scorecard(
-            repo, cockpit_root=self.cockpit_root, active_harness="antigravity"
-        )
-        self.assertTrue(ok, msg)
+        for caller in ("antigravity", "claude"):
+            ok, msg = hook_mod.verify_merge_scorecard(
+                repo, cockpit_root=self.cockpit_root, active_harness=caller
+            )
+            self.assertTrue(ok, msg)
 
-    def test_default_reviewer_is_local_mlx_and_opt_in_agy_commands_still_work(self):
+    def test_default_reviewer_is_agy_gemini_with_rule_9_flags_and_opt_in_mlx_claude_still_work(self):
         self.assertEqual(cr.detect_caller_harness({"CLAUDECODE": "1"}), "claude")
         self.assertEqual(cr.detect_caller_harness({"EOS_CALLER_MODEL": "claude-opus-5-5-high"}), "claude")
         self.assertEqual(cr.detect_caller_harness({}), "antigravity")
@@ -217,22 +218,39 @@ class TestCockpitReview(unittest.TestCase):
         packet_file = self.td / "sample-packet.md"
         packet_file.write_text("# Diff Packet\n", encoding="utf-8")
 
-        # Standing default -> local MLX PR-Agent (`--mlx-eval`, never paid Claude)
-        cmd_default = cr.build_default_reviewer_cmd("antigravity", packet_path=packet_file)
-        self.assertIn("--mlx-eval", cmd_default)
+        # Standing default -> headless agy Gemini (`gemini-4-carbon-low`) with Rule §9 flags
+        cmd_default = cr.build_default_reviewer_cmd("antigravity", packet_path=packet_file, timeout_sec=240)
+        self.assertEqual(Path(cmd_default[0]).name, "agy")
+        self.assertIn("gemini-4-carbon-low", cmd_default)
         self.assertNotIn("claude-opus-5-5-high", cmd_default)
-        self.assertIn(str(packet_file), cmd_default)
+        self.assertNotIn("--mode", cmd_default)
+        self.assertNotIn("plan", cmd_default)
+        self.assertIn("--sandbox", cmd_default)
+        self.assertIn("--dangerously-skip-permissions", cmd_default)
+        self.assertIn("--disable-slash-commands", cmd_default)
+        self.assertIn("--add-dir", cmd_default)
+        self.assertEqual(cmd_default[cmd_default.index("--add-dir") + 1], str(packet_file.resolve().parent))
+        self.assertIn("--print-timeout", cmd_default)
+        self.assertEqual(cmd_default[cmd_default.index("--print-timeout") + 1], "240s")
+        self.assertTrue(any(a.startswith("-p=") and str(packet_file) in a for a in cmd_default))
+
+        # Explicit opt-in `--reviewer mlx` -> local MLX PR-Agent (`--mlx-eval`)
+        cmd_mlx = cr.build_default_reviewer_cmd("antigravity", packet_path=packet_file, reviewer="mlx")
+        self.assertIn("--mlx-eval", cmd_mlx)
+        self.assertNotIn("claude-opus-5-5-high", cmd_mlx)
+        self.assertIn(str(packet_file), cmd_mlx)
 
         # Explicit opt-in `--reviewer claude` -> Ultra `agy --model claude-opus-5-5-high`
         cmd_claude = cr.build_default_reviewer_cmd("antigravity", packet_path=packet_file, reviewer="claude")
         self.assertEqual(Path(cmd_claude[0]).name, "agy")
         self.assertIn("claude-opus-5-5-high", cmd_claude)
+        self.assertIn("--dangerously-skip-permissions", cmd_claude)
         self.assertTrue(any(a.startswith("-p=") and str(packet_file) in a for a in cmd_claude))
 
-        # Explicit opt-in `--reviewer gemini` -> Ultra `agy --model gemini-4-carbon-high`
+        # Explicit opt-in `--reviewer gemini` -> Ultra `agy --model gemini-4-carbon-low`
         cmd_gemini = cr.build_default_reviewer_cmd("claude", packet_path=packet_file, reviewer="gemini")
         self.assertEqual(Path(cmd_gemini[0]).name, "agy")
-        self.assertIn("gemini-4-carbon-high", cmd_gemini)
+        self.assertIn("gemini-4-carbon-low", cmd_gemini)
         self.assertTrue(any(a.startswith("-p=") and str(packet_file) in a for a in cmd_gemini))
 
         # agy JSON envelope (`status: "SUCCESS"`, `structured_output`) parses cleanly, and non-SUCCESS fails closed
