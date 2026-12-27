@@ -9,7 +9,7 @@ Runs automated PR and unified-diff reviews paired with ExpressiveOS's determinis
 - `denson9874/ExpressiveLauncher`
 - `denson9874/expressiveos_ota`
 
-Defaults to **headless `agy` Gemini** (`--provider agy-gemini`, default model `gemini-4-carbon-high`) using Daryl's Google AI Ultra Antigravity session — zero standalone `GEMINI_API_KEY`, zero local MLX RAM overhead, works on both public and private repos, pre-splits large diffs into `<=38 KB` / `<=680`-line bundle chunks, runs `agy` from an isolated `/tmp` CWD (`--sandbox --dangerously-skip-permissions --disable-slash-commands --add-dir <bundle> --output-format stream-json --print-timeout <Ns> -p=...`), and updates a single persistent PR comment (`<!-- eos-pr-review-gemini -->`) with zero broken Mermaid diagrams.
+Defaults to **headless `agy` Gemini** (`--provider agy-gemini`, default model `gemini-4-carbon-low` for fast ~25s multi-chunk reviews; pass `--agy-model gemini-4-carbon-high` for deep audits) using Daryl's Google AI Ultra Antigravity session — zero standalone `GEMINI_API_KEY`, zero local MLX RAM overhead, works on both public and private repos, pre-splits large diffs into `<=38 KB` / `<=680`-line bundle chunks, runs `agy` from an isolated `/tmp` CWD (`--sandbox --dangerously-skip-permissions --disable-slash-commands --add-dir <bundle> --output-format stream-json --print-timeout <Ns> -p=...`), and updates a single persistent PR comment (`<!-- eos-pr-review-gemini -->`) with zero broken Mermaid diagrams.
 
 Opt-in local `--provider mlx` (`mlx_lm.server` + The-PR-Agent `v0.51.0`) and public-only `--provider gemini-free` remain available as fallbacks.
 
@@ -39,8 +39,8 @@ eos-pr-review --all-open
 git diff origin/main > /tmp/my.patch
 eos-pr-review --diff-file /tmp/my.patch --profile expressiveos
 
-# Override Gemini model via --agy-model or --model
-eos-pr-review --agy-model gemini-4-neon-xhigh --dry-run https://github.com/ExpressiveOS/packages_apps_Settings/pull/19
+# Override Gemini model via --agy-model or --model (e.g. high-reasoning deep audit)
+eos-pr-review --agy-model gemini-4-carbon-high --dry-run https://github.com/ExpressiveOS/packages_apps_Settings/pull/19
 
 # Opt-in local M1 Pro MLX + PR-Agent fallback (requires setup-mlx-reviewer.sh + mlx-lm)
 eos-pr-review --provider mlx --model 7b https://github.com/ExpressiveOS/packages_apps_Settings/pull/19
@@ -56,7 +56,7 @@ GEMINI_API_KEY=... eos-pr-review --provider gemini-free https://github.com/Expre
 Polls open/Draft PRs every 3 minutes while your Mac is awake and deduplicates by `(repo, pr_number, head_sha)`:
 
 ```bash
-# Install and start (runs: eos-pr-review --watch --provider agy-gemini --model gemini-4-carbon-high --interval 180)
+# Install and start (runs: eos-pr-review --watch --provider agy-gemini --model gemini-4-carbon-low --interval 180)
 tools/pr_reviewer/install-launchd.sh
 
 # Stop and remove

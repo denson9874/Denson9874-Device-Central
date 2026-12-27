@@ -218,10 +218,10 @@ class TestCockpitReview(unittest.TestCase):
         packet_file = self.td / "sample-packet.md"
         packet_file.write_text("# Diff Packet\n", encoding="utf-8")
 
-        # Standing default -> headless agy Gemini (`gemini-4-carbon-high`) with Rule §9 flags
+        # Standing default -> headless agy Gemini (`gemini-4-carbon-low`) with Rule §9 flags
         cmd_default = cr.build_default_reviewer_cmd("antigravity", packet_path=packet_file, timeout_sec=240)
         self.assertEqual(Path(cmd_default[0]).name, "agy")
-        self.assertIn("gemini-4-carbon-high", cmd_default)
+        self.assertIn("gemini-4-carbon-low", cmd_default)
         self.assertNotIn("claude-opus-5-5-high", cmd_default)
         self.assertNotIn("--mode", cmd_default)
         self.assertNotIn("plan", cmd_default)
@@ -247,10 +247,10 @@ class TestCockpitReview(unittest.TestCase):
         self.assertIn("--dangerously-skip-permissions", cmd_claude)
         self.assertTrue(any(a.startswith("-p=") and str(packet_file) in a for a in cmd_claude))
 
-        # Explicit opt-in `--reviewer gemini` -> Ultra `agy --model gemini-4-carbon-high`
+        # Explicit opt-in `--reviewer gemini` -> Ultra `agy --model gemini-4-carbon-low`
         cmd_gemini = cr.build_default_reviewer_cmd("claude", packet_path=packet_file, reviewer="gemini")
         self.assertEqual(Path(cmd_gemini[0]).name, "agy")
-        self.assertIn("gemini-4-carbon-high", cmd_gemini)
+        self.assertIn("gemini-4-carbon-low", cmd_gemini)
         self.assertTrue(any(a.startswith("-p=") and str(packet_file) in a for a in cmd_gemini))
 
         # agy JSON envelope (`status: "SUCCESS"`, `structured_output`) parses cleanly, and non-SUCCESS fails closed

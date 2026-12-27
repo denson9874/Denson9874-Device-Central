@@ -10,8 +10,9 @@ Covers all repositories across:
   - denson9874/expressiveos_ota
 
 Defaults to headless `agy` Gemini (`--provider agy-gemini`, model
-`gemini-4-carbon-high` via Google AI Ultra — zero standalone GEMINI_API_KEY
-needed, works on both public and private repos, pre-splits large diffs into
+`gemini-4-carbon-low` via Google AI Ultra — zero standalone GEMINI_API_KEY
+needed, ~26s turnaround on multi-chunk PRs; use `--agy-model gemini-4-carbon-high`
+for deep audits; works on both public and private repos, pre-splits large diffs into
 <=38 KB / <=680-line chunks in a temp bundle dir, and runs from an isolated
 `/tmp` CWD per Rule §9). Retains local `--provider mlx` (`mlx_lm.server` +
 The-PR-Agent) and public-only `--provider gemini-free` as opt-in fallbacks.
@@ -50,7 +51,7 @@ DEFAULT_AGY_BIN = Path(os.environ.get("EOS_AGY_BIN") or (Path.home() / ".local" 
 DEFAULT_STATE_PATH = Path.home() / ".cache" / "eos-pr-review" / "state.json"
 
 DEFAULT_PROVIDER = "agy-gemini"
-DEFAULT_AGY_GEMINI_MODEL = "gemini-4-carbon-high"
+DEFAULT_AGY_GEMINI_MODEL = "gemini-4-carbon-low"
 DEFAULT_MLX_MODEL_PRESET = "7b"
 AGY_DIFF_CHUNK_MAX_BYTES = 38_000
 AGY_DIFF_CHUNK_MAX_LINES = 680

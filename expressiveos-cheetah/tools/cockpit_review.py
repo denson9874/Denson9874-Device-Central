@@ -368,10 +368,10 @@ def build_default_reviewer_cmd(
     if mode == "claude":
         target_model = "claude-opus-5-5-high"
     elif mode == "gemini":
-        target_model = "gemini-4-carbon-high"
+        target_model = "gemini-4-carbon-low"
     else:
         is_claude_caller = caller_harness.strip().lower() == "claude"
-        target_model = "gemini-4-carbon-high" if is_claude_caller else "claude-opus-5-5-high"
+        target_model = "gemini-4-carbon-low" if is_claude_caller else "claude-opus-5-5-high"
 
     loc_hint = (
         f"Read the complete git diff review packet at `{packet_path}` and inspect any referenced files in this repository as needed."

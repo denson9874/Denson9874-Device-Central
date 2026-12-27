@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Install or remove the ExpressiveOS PR Reviewer macOS LaunchAgent.
-# Defaults to headless `agy` Gemini (`--provider agy-gemini`, `gemini-4-carbon-high`).
+# Defaults to headless `agy` Gemini (`--provider agy-gemini`, `gemini-4-carbon-low`).
 # macOS Bash 3.2 compatible.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 PROVIDER="agy-gemini"
-MODEL="gemini-4-carbon-high"
+MODEL="gemini-4-carbon-low"
 INTERVAL="180"
 UNINSTALL=0
 PLIST_DEST="$HOME/Library/LaunchAgents/org.expressiveos.pr-reviewer.plist"
@@ -15,7 +15,7 @@ usage() {
   cat <<'EOF'
 Usage: install-launchd.sh [options]
   --provider <agy-gemini|mlx|gemini-free>  LLM provider (default: agy-gemini)
-  --model <model-id>                       Model ID (default: gemini-4-carbon-high)
+  --model <model-id>                       Model ID (default: gemini-4-carbon-low)
   --interval <seconds>                     Poll interval in seconds (default: 180)
   --uninstall                              Unload and remove LaunchAgent plist
   -h, --help                               Show help

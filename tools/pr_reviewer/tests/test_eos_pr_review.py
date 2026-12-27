@@ -271,7 +271,7 @@ class TestStaticPreScanAndSweep(unittest.TestCase):
 
         install_script = (PR_REVIEWER_DIR / "install-launchd.sh").read_text(encoding="utf-8")
         self.assertIn('PROVIDER="agy-gemini"', install_script)
-        self.assertIn('MODEL="gemini-4-carbon-high"', install_script)
+        self.assertIn('MODEL="gemini-4-carbon-low"', install_script)
         self.assertIn('INTERVAL="180"', install_script)
 
     def test_sweep_filters_aosp_public_testkeys_and_benchmarks_but_keeps_real_secrets(self) -> None:
@@ -308,9 +308,10 @@ class TestAgyGeminiProvider(unittest.TestCase):
     def test_default_provider_and_model_resolution(self) -> None:
         args = epr.build_arg_parser().parse_args([])
         self.assertEqual(args.provider, "agy-gemini")
-        self.assertEqual(epr.resolve_agy_model(args.agy_model, args.model), "gemini-4-carbon-high")
-        self.assertEqual(epr.resolve_agy_model("gemini-4-neon-xhigh", "other"), "gemini-4-neon-xhigh")
-        self.assertEqual(epr.resolve_agy_model(None, "gemini-4-neon-xhigh"), "gemini-4-neon-xhigh")
+        self.assertEqual(epr.resolve_agy_model(args.agy_model, args.model), "gemini-4-carbon-low")
+        # Deep-audit override via --agy-model or --model still supported
+        self.assertEqual(epr.resolve_agy_model("gemini-4-carbon-high", "other"), "gemini-4-carbon-high")
+        self.assertEqual(epr.resolve_agy_model(None, "gemini-4-carbon-high"), "gemini-4-carbon-high")
         # Opt-in MLX & gemini-free defaults remain intact
         self.assertEqual(epr.resolve_mlx_model(None), "mlx-community/Qwen2.5-Coder-7B-Instruct-4bit")
         self.assertEqual(epr.resolve_mlx_model("14b"), "mlx-community/Qwen2.5-Coder-14B-Instruct-4bit")

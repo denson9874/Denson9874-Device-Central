@@ -17,7 +17,7 @@ usage() {
   cat <<'EOF'
 Usage: setup-mlx-reviewer.sh [options]
   --provider <agy-gemini|mlx>  LaunchAgent provider (default: agy-gemini)
-  --model <model|7b|14b>       Model to warm/configure (default: gemini-4-carbon-high or 7b for mlx)
+  --model <model|7b|14b>       Model to warm/configure (default: gemini-4-carbon-low or 7b for mlx)
   --skip-model                 Skip pre-downloading MLX model weights
   --install-launchd            Install optional macOS LaunchAgent watcher
   --uninstall-launchd          Unload and remove macOS LaunchAgent watcher
@@ -106,7 +106,7 @@ if [ "$INSTALL_LAUNCHD" -eq 1 ]; then
   elif [ "$PROVIDER" = "mlx" ]; then
     LAUNCHD_MODEL="7b"
   else
-    LAUNCHD_MODEL="gemini-4-carbon-high"
+    LAUNCHD_MODEL="gemini-4-carbon-low"
   fi
   "${SCRIPT_DIR}/install-launchd.sh" --provider "$PROVIDER" --model "$LAUNCHD_MODEL"
 fi
