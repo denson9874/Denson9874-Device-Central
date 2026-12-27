@@ -74,6 +74,7 @@ class TestCheckBootSafety(unittest.TestCase):
 
     def scan(self, name: str, code: str):
         p = self.td / name
+        p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(code, encoding="utf-8")
         return self.mod.scan_file(p)
 
@@ -407,6 +408,135 @@ class TestCheckBootSafety(unittest.TestCase):
         )
         self.assertEqual(r2.returncode, 2)
         self.assertIn("git file discovery failed", r2.stderr)
+
+    def test_16_settings_missing_for_user_in_systemui_and_services(self):
+        v_sysui = self.scan(
+            "packages/SystemUI/src/com/android/systemui/qs/BadSettings.kt",
+            """
+            package com.android.systemui.qs
+            import android.provider.Settings
+            fun readBad(cr: ContentResolver) {
+                Settings.System.getInt(cr, "foo", 0)
+                Settings.Secure.putString(cr, "bar", "baz")
+                android.provider.Settings.System.getFloat(cr, "scale", 1f)
+            }
+            """,
+        )
+        self.assertEqual(len(v_sysui), 3)
+        self.assertTrue(all(x.rule == "SETTINGS_MISSING_FOR_USER" for x in v_sysui))
+
+        v_svc = self.scan(
+            "services/core/java/com/android/server/wm/BadSvc.java",
+            """
+            package com.android.server.wm;
+            import android.provider.Settings;
+            class BadSvc {
+                void f(ContentResolver cr) {
+                    Settings.Secure.getLong(cr, "k", 0L);
+                    Settings.System.putInt(cr, "k", 1);
+                }
+            }
+            """,
+        )
+        self.assertEqual(len(v_svc), 2)
+        self.assertTrue(all(x.rule == "SETTINGS_MISSING_FOR_USER" for x in v_svc))
+
+        # Clean SystemUI/services code (ForUser, getUriFor, Settings.Global, waiver, comments)
+        v_clean = self.scan(
+            "packages/SystemUI/src/com/android/systemui/qs/GoodSettings.kt",
+            """
+            package com.android.systemui.qs
+            import android.provider.Settings
+            fun readGood(cr: ContentResolver) {
+                Settings.System.getIntForUser(cr, "foo", 0, UserHandle.USER_CURRENT)
+                Settings.Secure.putStringForUser(cr, "bar", "baz", UserHandle.USER_CURRENT)
+                Settings.System.getUriFor("foo")
+                Settings.Secure.getUriFor("bar")
+                Settings.Global.getInt(cr, Settings.Global.AIRPLANE_MODE_ON, 0)
+                Settings.Global.putInt(cr, Settings.Global.AIRPLANE_MODE_ON, 1)
+                Settings.Global.getString(cr, Settings.Global.DEVICE_NAME)
+                // Settings.System.getInt(cr, "commented", 0)
+                Settings.System.getInt(cr, "waived", 0) // boot-safety-ok: user 0 intentional
+            }
+            """,
+        )
+        self.assertEqual(v_clean, [])
+
+        # Regular app (outside SystemUI/services) must NOT be flagged
+        v_app = self.scan(
+            "packages/apps/Evolver/src/org/expressiveos/settings/Foo.kt",
+            """
+            package org.expressiveos.settings
+            fun readInApp(cr: ContentResolver) {
+                Settings.System.getInt(cr, "foo", 0)
+                Settings.Secure.putString(cr, "bar", "baz")
+            }
+            """,
+        )
+        self.assertEqual(v_app, [])
+
+    def test_17_register_receiver_missing_export_flag(self):
+        v_bad_kt = self.scan(
+            "BadReceiver.kt",
+            """
+            fun bind(ctx: Context, r: BroadcastReceiver) {
+                ctx.registerReceiver(r, IntentFilter("com.example.A"))
+                registerReceiver(
+                    r,
+                    IntentFilter("com.example.B"),
+                )
+            }
+            """,
+        )
+        self.assertEqual(len(v_bad_kt), 2)
+        self.assertTrue(all(x.rule == "REGISTER_RECEIVER_MISSING_EXPORT_FLAG" for x in v_bad_kt))
+
+        v_bad_java = self.scan(
+            "BadReceiver.java",
+            """
+            class Foo {
+                Intent bind(Context ctx, BroadcastReceiver r, boolean flag) {
+                    return flag ? ctx.registerReceiver(r, new IntentFilter("A")) : null;
+                }
+            }
+            """,
+        )
+        self.assertEqual(len(v_bad_java), 1)
+        self.assertEqual(v_bad_java[0].rule, "REGISTER_RECEIVER_MISSING_EXPORT_FLAG")
+
+        v_clean = self.scan(
+            "GoodReceiver.kt",
+            """
+            open class Base : ContextWrapper(null) {
+                override fun registerReceiver(receiver: BroadcastReceiver?, filter: IntentFilter?): Intent? {
+                    return null
+                }
+            }
+            fun bindGood(
+                ctx: Context,
+                r: BroadcastReceiver,
+                broadcastDispatcher: BroadcastDispatcher,
+                localBroadcastManager: LocalBroadcastManager,
+            ) {
+                ctx.registerReceiver(r, IntentFilter("A"), Context.RECEIVER_NOT_EXPORTED)
+                ctx.registerReceiver(
+                    r,
+                    IntentFilter("B"),
+                    Context.RECEIVER_EXPORTED,
+                )
+                ctx.registerReceiver(r, IntentFilter("C"), "perm", handler, Context.RECEIVER_NOT_EXPORTED)
+                // Sticky broadcast read with null receiver is exempt on Android 14+
+                val sticky = ctx.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                // Non-Context 2-arg helpers must not false-positive
+                broadcastDispatcher.registerReceiver(r, IntentFilter("D"))
+                localBroadcastManager.registerReceiver(r, IntentFilter("E"))
+                LocalBroadcastManager.getInstance(ctx).registerReceiver(r, IntentFilter("F"))
+                // Waiver
+                ctx.registerReceiver(r, IntentFilter("G")) // boot-safety-ok: system broadcast only
+            }
+            """,
+        )
+        self.assertEqual(v_clean, [])
 
 
 if __name__ == "__main__":

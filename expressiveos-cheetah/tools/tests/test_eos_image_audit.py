@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Unit tests for expressiveos-cheetah/tools/eos-image-audit.py."""
+import gzip
 import importlib.util
 import os
 import stat
@@ -692,6 +693,138 @@ class TestEosImageAudit(unittest.TestCase):
                 b'android_app_import {\n    name: "DeviceIntelligenceNetworkPrebuiltAstrea",\n    apk: "proprietary/product/priv-app/DeviceIntelligenceNetworkPrebuiltAstrea/DeviceIntelligenceNetworkPrebuiltAstrea.apk",\n}\n',
             )
             self.assertFalse(MOD.cmd_blob_parity(out, [vdir], gms))
+
+    @staticmethod
+    def _make_minimal_ko_elf64(vermagic=None):
+        """Build a minimal valid little-endian ELF64 relocatable .ko with optional .modinfo."""
+        shstrtab = b'\x00.shstrtab\x00.modinfo\x00'
+        modinfo = (
+            b'license=GPL v2\x00'
+            + (f'vermagic={vermagic}\x00'.encode('utf-8') if vermagic is not None else b'')
+            + b'name=test_mod\x00'
+        )
+        ehdr_sz = 64
+        shentsize = 64
+        shstr_off = ehdr_sz
+        mod_off = shstr_off + len(shstrtab)
+        shoff = mod_off + len(modinfo)
+        # Align shoff to 8 bytes
+        pad = (-shoff) & 7
+        shoff += pad
+
+        shnum = 3 if vermagic is not None else 2
+        ehdr = bytearray(ehdr_sz)
+        ehdr[0:4] = b'\x7fELF'
+        ehdr[4] = 2  # ELF64
+        ehdr[5] = 1  # little-endian
+        ehdr[6] = 1  # EV_CURRENT
+        struct.pack_into(
+            '<HHIQQQIHHHHHH', ehdr, 16,
+            1, 183, 1, 0, 0, shoff, 0, ehdr_sz, 0, 0, shentsize, shnum, 1,
+        )
+        sh_null = b'\x00' * shentsize
+        sh_shstr = struct.pack('<IIQQQQIIQQ', 1, 3, 0, 0, shstr_off, len(shstrtab), 0, 0, 1, 0)
+        sh_mod = struct.pack('<IIQQQQIIQQ', 11, 1, 0, 0, mod_off, len(modinfo), 0, 0, 1, 0)
+        body = bytes(ehdr) + shstrtab + modinfo + (b'\x00' * pad) + sh_null + sh_shstr
+        if vermagic is not None:
+            body += sh_mod
+        return body
+
+    @staticmethod
+    def _make_boot_img_v4(kernel_payload):
+        """Build a minimal valid Android boot.img v4 containing kernel_payload."""
+        hdr = bytearray(4096)
+        hdr[0:8] = b'ANDROID!'
+        struct.pack_into('<I', hdr, 8, len(kernel_payload))
+        struct.pack_into('<I', hdr, 12, 0)     # ramdisk_size
+        struct.pack_into('<I', hdr, 20, 1580)  # header_size
+        struct.pack_into('<I', hdr, 40, 4)     # header_version = 4
+        return bytes(hdr) + kernel_payload
+
+    def test_kmi_check_matches_stock_and_wild_and_catches_drift(self):
+        with tempfile.TemporaryDirectory() as td:
+            out = os.path.join(td, 'out')
+            ko_path = os.path.join(out, 'vendor_dlkm', 'lib', 'modules', 'aoc_alsa_dev_util.ko')
+            write_bytes(
+                ko_path,
+                self._make_minimal_ko_elf64(
+                    '6.1.162-android14-11-g123456789abc-ab12345678 SMP preempt mod_unload modversions aarch64'
+                ),
+            )
+
+            # 1. Exact stock GKI match (gzipped kernel inside boot.img v4)
+            k_stock = gzip.compress(b'junk\x00Linux version 6.1.162-android14-11-g123456789abc-ab12345678 (build@host)\x00')
+            write_bytes(os.path.join(out, 'boot.img'), self._make_boot_img_v4(k_stock))
+            self.assertTrue(MOD.cmd_kmi_check(out))
+
+            # 2. WildKernels BakaSU same patch + same GKI branch (6.1.162-android14-Wild) passes
+            k_wild_ok = b'pad\x00Linux version 6.1.162-android14-Wild (wild@ci)\x00'
+            write_bytes(os.path.join(out, 'boot.img'), self._make_boot_img_v4(k_wild_ok))
+            self.assertTrue(MOD.cmd_kmi_check(out))
+
+            # 3. CP4A regression case: 6.12.92-android16-Wild vs 6.12.81-android16-5 module MUST FAIL by default
+            write_bytes(
+                ko_path,
+                self._make_minimal_ko_elf64(
+                    '6.12.81-android16-5-gabcdef012345-ab16937301 SMP preempt mod_unload modversions aarch64'
+                ),
+            )
+            k_wild_drift = b'Linux version 6.12.92-android16-Wild (wild@ci)\x00'
+            write_bytes(os.path.join(out, 'boot.img'), self._make_boot_img_v4(k_wild_drift))
+            self.assertFalse(MOD.cmd_kmi_check(out))
+            self.assertTrue(MOD.cmd_kmi_check(out, allow_patch_drift=True))
+
+            # 4. Different GKI branch (6.1-android14 vs 6.12-android16) MUST FAIL even with allow_patch_drift=True
+            write_bytes(os.path.join(out, 'boot.img'), self._make_boot_img_v4(k_wild_ok))
+            self.assertFalse(MOD.cmd_kmi_check(out, allow_patch_drift=True))
+
+            # 5. Different GKI KMI generation (-android16-6 vs -android16-5) MUST FAIL
+            k_gen_mismatch = b'Linux version 6.12.81-android16-6-g000000000000-ab1 (build@host)\x00'
+            write_bytes(os.path.join(out, 'boot.img'), self._make_boot_img_v4(k_gen_mismatch))
+            self.assertFalse(MOD.cmd_kmi_check(out))
+
+            # 6. CLI `kmi-check` subcommand returns 0 on match and 1 on mismatch
+            k_p11_ok = b'Linux version 6.12.81-android16-Wild (wild@ci)\x00'
+            write_bytes(os.path.join(out, 'boot.img'), self._make_boot_img_v4(k_p11_ok))
+            self.assertEqual(MOD.main(['kmi-check', out]), 0)
+
+    def test_kmi_check_rejects_missing_vermagic_empty_dlkm_and_supports_erofs_img(self):
+        with tempfile.TemporaryDirectory() as td:
+            out = os.path.join(td, 'out')
+            write_bytes(os.path.join(out, 'kernel'), b'Linux version 6.1.162-android14-11-g111-ab1 (host)\x00')
+
+            # Missing vendor_dlkm fails
+            self.assertFalse(MOD.cmd_kmi_check(out))
+
+            # Empty vendor_dlkm (0 .ko files) fails
+            os.makedirs(os.path.join(out, 'vendor_dlkm', 'lib', 'modules'), exist_ok=True)
+            self.assertFalse(MOD.cmd_kmi_check(out))
+
+            # .ko missing .modinfo vermagic fails
+            ko_bad = os.path.join(out, 'vendor_dlkm', 'lib', 'modules', 'stripped.ko')
+            write_bytes(ko_bad, self._make_minimal_ko_elf64(vermagic=None))
+            self.assertFalse(MOD.cmd_kmi_check(out))
+
+            # Prebuilt vendor_dlkm.img extracted via fsck.erofs works cleanly
+            hbin = os.path.join(td, 'host_bin')
+            os.makedirs(hbin, exist_ok=True)
+            dlkm_img = os.path.join(td, 'vendor_dlkm.img')
+            write_bytes(dlkm_img, b'fake-erofs')
+            good_ko_bytes = self._make_minimal_ko_elf64(
+                '6.1.162-android14-11-g111-ab1 SMP preempt mod_unload modversions aarch64'
+            )
+            mock_fsck = os.path.join(hbin, 'fsck.erofs')
+            with open(mock_fsck, 'w', encoding='utf-8') as f:
+                f.write(
+                    '#!/usr/bin/env python3\n'
+                    'import os, sys\n'
+                    'dest = [a.split("=", 1)[1] for a in sys.argv[1:] if a.startswith("--extract=")][0]\n'
+                    'p = os.path.join(dest, "lib", "modules", "bcmdhd.ko")\n'
+                    'os.makedirs(os.path.dirname(p), exist_ok=True)\n'
+                    f'open(p, "wb").write({good_ko_bytes!r})\n'
+                )
+            os.chmod(mock_fsck, os.stat(mock_fsck).st_mode | stat.S_IXUSR)
+            self.assertTrue(MOD.cmd_kmi_check(out, host_bin=hbin, vendor_dlkm_img=dlkm_img))
 
 
 if __name__ == '__main__':
