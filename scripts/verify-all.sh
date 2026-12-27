@@ -83,7 +83,8 @@ run_gate() {
   run_gate "Shell syntax (bash -n)" bash -c "
     set -euo pipefail
     bash -n '${REPO_ROOT}/scripts/verify-all.sh' '${REPO_ROOT}/tools/audit_eos_tree.sh' \
-      '${REPO_ROOT}/tools/pr_reviewer/eos-pr-review' '${REPO_ROOT}/tools/pr_reviewer/setup-mlx-reviewer.sh'
+      '${REPO_ROOT}/tools/pr_reviewer/eos-pr-review' '${REPO_ROOT}/tools/pr_reviewer/install-launchd.sh' \
+      '${REPO_ROOT}/tools/pr_reviewer/setup-mlx-reviewer.sh'
   "
   if command -v shellcheck >/dev/null 2>&1; then
     run_gate "ShellCheck (QA scripts)" perl -e 'alarm 60; exec @ARGV' -- \
@@ -91,6 +92,7 @@ run_gate() {
         "${REPO_ROOT}/scripts/verify-all.sh" \
         "${REPO_ROOT}/tools/audit_eos_tree.sh" \
         "${REPO_ROOT}/tools/pr_reviewer/eos-pr-review" \
+        "${REPO_ROOT}/tools/pr_reviewer/install-launchd.sh" \
         "${REPO_ROOT}/tools/pr_reviewer/setup-mlx-reviewer.sh"
   fi
 
