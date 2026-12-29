@@ -835,9 +835,9 @@ class TestEosImageAudit(unittest.TestCase):
             with open(mock_debugfs, 'w', encoding='utf-8') as f:
                 f.write(
                     '#!/usr/bin/env python3\n'
-                    'import os, sys\n'
+                    'import os, shlex, sys\n'
                     'req = sys.argv[sys.argv.index("-R") + 1]\n'
-                    'dest = req.split()[-1]\n'
+                    'dest = shlex.split(req)[-1]\n'
                     'p = os.path.join(dest, "lib", "modules", "bcmdhd.ko")\n'
                     'os.makedirs(os.path.dirname(p), exist_ok=True)\n'
                     f'open(p, "wb").write({good_ko_bytes!r})\n'

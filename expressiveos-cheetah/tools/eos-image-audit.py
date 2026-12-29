@@ -847,21 +847,37 @@ def _extract_erofs(img_path, dest_dir, host_bin):
     return True, ''
 
 
+def _find_tool(host_bin, *names):
+    """Locate a host tool in host_bin first, falling back to PATH."""
+    for name in names:
+        if host_bin:
+            cand = os.path.join(host_bin, name)
+            if os.path.isfile(cand):
+                return cand
+        found = shutil.which(name)
+        if found:
+            return found
+    return None
+
+
 def _extract_ext4(img_path, dest_dir, host_bin):
-    """Extract an ext4 image into dest_dir using debugfs_static. Returns (ok, error_message)."""
-    debugfs = os.path.join(host_bin, 'debugfs_static') if host_bin else shutil.which('debugfs_static')
-    if not debugfs or not os.path.isfile(debugfs):
-        return False, f'debugfs_static not found (needed to extract ext4 {img_path})'
+    """Extract an ext4 image into dest_dir using debugfs_static/debugfs. Returns (ok, error_message)."""
+    debugfs = _find_tool(host_bin, 'debugfs_static', 'debugfs')
+    if not debugfs:
+        return False, f'debugfs_static/debugfs not found (needed to extract ext4 {img_path})'
     try:
         r = subprocess.run(
-            [debugfs, '-R', f'rdump / {dest_dir}', img_path],
+            [debugfs, '-R', f'rdump / "{dest_dir}"', img_path],
             capture_output=True, text=True, timeout=EROFS_TIMEOUT_SEC,
         )
     except subprocess.TimeoutExpired:
-        return False, f'debugfs_static timed out after {EROFS_TIMEOUT_SEC}s extracting {img_path}'
+        return False, f'debugfs timed out after {EROFS_TIMEOUT_SEC}s extracting {img_path}'
     if r.returncode != 0:
         err = (r.stderr or r.stdout).strip().splitlines()[:5]
-        return False, f'debugfs_static exited {r.returncode} on {img_path}: {"; ".join(err)}'
+        return False, f'debugfs exited {r.returncode} on {img_path}: {"; ".join(err)}'
+    if not os.listdir(dest_dir):
+        err = (r.stderr or r.stdout).strip().splitlines()[:5]
+        return False, f'debugfs extracted 0 entries from {img_path}: {"; ".join(err)}'
     return True, ''
 
 
@@ -880,8 +896,8 @@ def _extract_partition_image(img_path, dest_dir, host_bin):
     try:
         # Android sparse image magic (0xED26FF3A little-endian)
         if len(hdr) >= 4 and hdr[:4] == b'\x3a\xff\x26\xed':
-            simg2img = os.path.join(host_bin, 'simg2img') if host_bin else shutil.which('simg2img')
-            if not simg2img or not os.path.isfile(simg2img):
+            simg2img = _find_tool(host_bin, 'simg2img')
+            if not simg2img:
                 return False, f'simg2img not found (needed to unsparse {img_path})'
             tmp_raw_dir = tempfile.mkdtemp(prefix='eos_unsparse_')
             raw_path = os.path.join(tmp_raw_dir, 'raw.img')
@@ -895,8 +911,11 @@ def _extract_partition_image(img_path, dest_dir, host_bin):
             if r.returncode != 0:
                 err = (r.stderr or r.stdout).strip().splitlines()[:5]
                 return False, f'simg2img exited {r.returncode} on {img_path}: {"; ".join(err)}'
-            with open(raw_path, 'rb') as f:
-                hdr = f.read(2048)
+            try:
+                with open(raw_path, 'rb') as f:
+                    hdr = f.read(2048)
+            except OSError as exc:
+                return False, f'could not read unsparsed image {raw_path}: {exc}'
 
         # ext4 superblock magic 0xEF53 (little-endian 53 ef) at offset 1080
         if len(hdr) >= 1082 and hdr[1080:1082] == b'\x53\xef':
