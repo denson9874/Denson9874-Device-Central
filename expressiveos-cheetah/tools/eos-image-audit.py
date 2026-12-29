@@ -847,6 +847,86 @@ def _extract_erofs(img_path, dest_dir, host_bin):
     return True, ''
 
 
+def _find_tool(host_bin, *names):
+    """Locate a host tool in host_bin first, falling back to PATH."""
+    for name in names:
+        if host_bin:
+            cand = os.path.join(host_bin, name)
+            if os.path.isfile(cand):
+                return cand
+        found = shutil.which(name)
+        if found:
+            return found
+    return None
+
+
+def _extract_ext4(img_path, dest_dir, host_bin):
+    """Extract an ext4 image into dest_dir using debugfs_static/debugfs. Returns (ok, error_message)."""
+    debugfs = _find_tool(host_bin, 'debugfs_static', 'debugfs')
+    if not debugfs:
+        return False, f'debugfs_static/debugfs not found (needed to extract ext4 {img_path})'
+    try:
+        r = subprocess.run(
+            [debugfs, '-R', f'rdump / "{dest_dir}"', img_path],
+            capture_output=True, text=True, timeout=EROFS_TIMEOUT_SEC,
+        )
+    except subprocess.TimeoutExpired:
+        return False, f'debugfs timed out after {EROFS_TIMEOUT_SEC}s extracting {img_path}'
+    if r.returncode != 0:
+        err = (r.stderr or r.stdout).strip().splitlines()[:5]
+        return False, f'debugfs exited {r.returncode} on {img_path}: {"; ".join(err)}'
+    if not os.listdir(dest_dir):
+        err = (r.stderr or r.stdout).strip().splitlines()[:5]
+        return False, f'debugfs extracted 0 entries from {img_path}: {"; ".join(err)}'
+    return True, ''
+
+
+def _extract_partition_image(img_path, dest_dir, host_bin):
+    """Extract an EROFS, ext4, or Android-sparse partition image into dest_dir."""
+    if not os.path.isfile(img_path):
+        return False, f'partition image not found: {img_path}'
+    try:
+        with open(img_path, 'rb') as f:
+            hdr = f.read(2048)
+    except OSError as exc:
+        return False, f'could not read {img_path}: {exc}'
+
+    raw_path = img_path
+    tmp_raw_dir = None
+    try:
+        # Android sparse image magic (0xED26FF3A little-endian)
+        if len(hdr) >= 4 and hdr[:4] == b'\x3a\xff\x26\xed':
+            simg2img = _find_tool(host_bin, 'simg2img')
+            if not simg2img:
+                return False, f'simg2img not found (needed to unsparse {img_path})'
+            tmp_raw_dir = tempfile.mkdtemp(prefix='eos_unsparse_')
+            raw_path = os.path.join(tmp_raw_dir, 'raw.img')
+            try:
+                r = subprocess.run(
+                    [simg2img, img_path, raw_path],
+                    capture_output=True, text=True, timeout=EROFS_TIMEOUT_SEC,
+                )
+            except subprocess.TimeoutExpired:
+                return False, f'simg2img timed out after {EROFS_TIMEOUT_SEC}s on {img_path}'
+            if r.returncode != 0:
+                err = (r.stderr or r.stdout).strip().splitlines()[:5]
+                return False, f'simg2img exited {r.returncode} on {img_path}: {"; ".join(err)}'
+            try:
+                with open(raw_path, 'rb') as f:
+                    hdr = f.read(2048)
+            except OSError as exc:
+                return False, f'could not read unsparsed image {raw_path}: {exc}'
+
+        # ext4 superblock magic 0xEF53 (little-endian 53 ef) at offset 1080
+        if len(hdr) >= 1082 and hdr[1080:1082] == b'\x53\xef':
+            return _extract_ext4(raw_path, dest_dir, host_bin)
+
+        return _extract_erofs(raw_path, dest_dir, host_bin)
+    finally:
+        if tmp_raw_dir:
+            shutil.rmtree(tmp_raw_dir, ignore_errors=True)
+
+
 def _extract_apexes(part_roots, tmpdir, host_bin):
     """Extract all .apex/.capex packages into tmpdir from active partition roots.
 
@@ -1710,7 +1790,7 @@ def cmd_kmi_check(product_out, host_bin=None, boot_img=None, vendor_dlkm_img=Non
         if dlkm_img:
             vdest = os.path.join(tmpdir, 'vendor_dlkm_img')
             os.makedirs(vdest, exist_ok=True)
-            ok_v, err_v = _extract_erofs(dlkm_img, vdest, host_bin)
+            ok_v, err_v = _extract_partition_image(dlkm_img, vdest, host_bin)
             if not ok_v:
                 print(f'FAIL: kmi-check: {err_v}', file=sys.stderr)
                 return False

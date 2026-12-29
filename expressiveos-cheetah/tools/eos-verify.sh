@@ -95,7 +95,7 @@ checked() {   # checked <title> <regex> <command>...: run it quietly; its last l
     local title=$1 want=$2
     shift 2
     "$@" > "$T/sub.log" 2>&1 || true
-    tail -1 "$T/sub.log" | grep -qxE -- "$want" || { grep -E '^(FAIL|WARNING|  )' "$T/sub.log" >&2 || tail -5 "$T/sub.log" >&2; fail "$title"; }
+    grep -qxE -- "$want" < <(tail -1 "$T/sub.log") || { grep -E '^(FAIL|WARNING|  )' "$T/sub.log" >&2 || tail -5 "$T/sub.log" >&2; fail "$title"; }
     grep -E '^(OK|PASS|UNPINNED|WARNING|note)' "$T/sub.log" || true
 }
 
@@ -481,7 +481,7 @@ bad=0 k=0
 for d in $dups; do
     got="$d $(awk -v d="$d" '$1 == d { print $2 }' "$T/pkgs.txt" | LC_ALL=C sort | tr '\n' ' ')"
     got=${got% }
-    if printf '%s\n' "${known_dups[@]}" | grep -qxF -- "$got"; then
+    if grep -qxF -- "$got" < <(printf '%s\n' "${known_dups[@]}"); then
         echo "note: $d is in ${got#"$d "}: the product installs both (a known pair; PackageManager keeps one)"
         k=$((k + 1))
     else
@@ -509,6 +509,9 @@ fi
 # source-built vendor trees (cheetah/husky) assemble $O/vendor directly and pack sparse ext4 vendor.img.
 [[ $EOS_FIRMWARE_MODE != images || ! -f "$O/vendor.img" ]] || audit_args+=(--vendor-img "$top/$O/vendor.img")
 [[ ! -f "$kit/tools/elf-closure-allowlist.txt" ]] || audit_args+=(--allowlist-file "$kit/tools/elf-closure-allowlist.txt")
+# Wild Kernels r24 prebuilt GKI kernel (e.g. 6.1.162-android14-Wild) pairs with stock
+# vendor_dlkm modules on the same GKI major.minor-androidN KMI (minor patch drift allowed).
+[[ ${EOS_KSU:-} != wild ]] || audit_args+=(--allow-kmi-patch-drift)
 checked "assembled image audit" 'IMAGE_AUDIT=OK' \
     python3 -I "$kit/tools/eos-image-audit.py" "${audit_args[@]}"
 
