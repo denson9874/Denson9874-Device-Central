@@ -509,6 +509,9 @@ fi
 # source-built vendor trees (cheetah/husky) assemble $O/vendor directly and pack sparse ext4 vendor.img.
 [[ $EOS_FIRMWARE_MODE != images || ! -f "$O/vendor.img" ]] || audit_args+=(--vendor-img "$top/$O/vendor.img")
 [[ ! -f "$kit/tools/elf-closure-allowlist.txt" ]] || audit_args+=(--allowlist-file "$kit/tools/elf-closure-allowlist.txt")
+# Wild Kernels r24 prebuilt GKI kernel (e.g. 6.1.162-android14-Wild) pairs with stock
+# vendor_dlkm modules on the same GKI major.minor-androidN KMI (minor patch drift allowed).
+[[ ${EOS_KSU:-} != wild ]] || audit_args+=(--allow-kmi-patch-drift)
 checked "assembled image audit" 'IMAGE_AUDIT=OK' \
     python3 -I "$kit/tools/eos-image-audit.py" "${audit_args[@]}"
 

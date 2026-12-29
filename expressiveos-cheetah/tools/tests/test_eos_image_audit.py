@@ -826,6 +826,25 @@ class TestEosImageAudit(unittest.TestCase):
             os.chmod(mock_fsck, os.stat(mock_fsck).st_mode | stat.S_IXUSR)
             self.assertTrue(MOD.cmd_kmi_check(out, host_bin=hbin, vendor_dlkm_img=dlkm_img))
 
+            # Ext4 vendor_dlkm.img (magic 0xEF53 at offset 1080) dispatches to debugfs_static
+            ext4_img = os.path.join(td, 'vendor_dlkm_ext4.img')
+            ext4_hdr = bytearray(2048)
+            ext4_hdr[1080:1082] = b'\x53\xef'
+            write_bytes(ext4_img, bytes(ext4_hdr))
+            mock_debugfs = os.path.join(hbin, 'debugfs_static')
+            with open(mock_debugfs, 'w', encoding='utf-8') as f:
+                f.write(
+                    '#!/usr/bin/env python3\n'
+                    'import os, sys\n'
+                    'req = sys.argv[sys.argv.index("-R") + 1]\n'
+                    'dest = req.split()[-1]\n'
+                    'p = os.path.join(dest, "lib", "modules", "bcmdhd.ko")\n'
+                    'os.makedirs(os.path.dirname(p), exist_ok=True)\n'
+                    f'open(p, "wb").write({good_ko_bytes!r})\n'
+                )
+            os.chmod(mock_debugfs, os.stat(mock_debugfs).st_mode | stat.S_IXUSR)
+            self.assertTrue(MOD.cmd_kmi_check(out, host_bin=hbin, vendor_dlkm_img=ext4_img))
+
 
 if __name__ == '__main__':
     unittest.main()
