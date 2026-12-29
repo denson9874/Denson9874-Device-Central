@@ -95,7 +95,7 @@ checked() {   # checked <title> <regex> <command>...: run it quietly; its last l
     local title=$1 want=$2
     shift 2
     "$@" > "$T/sub.log" 2>&1 || true
-    tail -1 "$T/sub.log" | grep -qxE -- "$want" || { grep -E '^(FAIL|WARNING|  )' "$T/sub.log" >&2 || tail -5 "$T/sub.log" >&2; fail "$title"; }
+    grep -qxE -- "$want" < <(tail -1 "$T/sub.log") || { grep -E '^(FAIL|WARNING|  )' "$T/sub.log" >&2 || tail -5 "$T/sub.log" >&2; fail "$title"; }
     grep -E '^(OK|PASS|UNPINNED|WARNING|note)' "$T/sub.log" || true
 }
 
@@ -481,7 +481,7 @@ bad=0 k=0
 for d in $dups; do
     got="$d $(awk -v d="$d" '$1 == d { print $2 }' "$T/pkgs.txt" | LC_ALL=C sort | tr '\n' ' ')"
     got=${got% }
-    if printf '%s\n' "${known_dups[@]}" | grep -qxF -- "$got"; then
+    if grep -qxF -- "$got" < <(printf '%s\n' "${known_dups[@]}"); then
         echo "note: $d is in ${got#"$d "}: the product installs both (a known pair; PackageManager keeps one)"
         k=$((k + 1))
     else
