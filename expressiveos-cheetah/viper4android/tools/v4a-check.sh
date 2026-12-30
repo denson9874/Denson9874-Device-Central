@@ -90,7 +90,7 @@ eos_device() {   # sets EOS_DEVICE, EOS_DEVICE_TREE, EOS_VENDOR_DIR and EOS_V4A 
 # driver then publishes viper.control, labelled by the SoC tree's sepolicy (zuma, kit patch 0008).
 aidl_soc_tree() {   # the tree with the phone's vendor sepolicy
     case $EOS_DEVICE in
-        husky) echo device/google/zuma ;;
+        husky|akita) echo device/google/zuma ;;
         *) return 1 ;;
     esac
 }
@@ -398,7 +398,7 @@ out_overlay() {   # uses $O, $H
     grep -qE "^${V4A_AIDL_SERVICE}[[:space:]]+u:object_r:viper_control_service:s0" "$se/product_service_contexts" 2>/dev/null \
         && pass "product_service_contexts labels $V4A_AIDL_SERVICE viper_control_service" || bad "product/etc/selinux/product_service_contexts doesn't label $V4A_AIDL_SERVICE"
     grep -qF '/(product|system/product)/vendor_overlay/0/etc(/.*)?' "$se/product_file_contexts" 2>/dev/null \
-        && grep -F '/(product|system/product)/vendor_overlay/0/etc(/.*)?' "$se/product_file_contexts" | grep -qF u:object_r:vendor_configs_file:s0 \
+        && grep -qF u:object_r:vendor_configs_file:s0 < <(grep -F '/(product|system/product)/vendor_overlay/0/etc(/.*)?' "$se/product_file_contexts") \
         && pass "product_file_contexts labels $OVL/etc vendor_configs_file (/vendor/etc keeps its label)" \
         || bad "product/etc/selinux/product_file_contexts doesn't label $OVL/etc vendor_configs_file: /vendor/etc would turn vendor_file"
     grep -qE '^persist\.eos\.v4a\.[[:space:]]+u:object_r:eos_v4a_prop:s0' "$se/product_property_contexts" 2>/dev/null \

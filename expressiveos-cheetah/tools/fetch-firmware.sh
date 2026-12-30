@@ -17,8 +17,8 @@ check=0; dev=cheetah
 for a in "$@"; do
     case $a in
     --check) check=1 ;;
-    cheetah|husky|kodiak|grizzly|cubs|yogi) dev=$a ;;
-    *) echo "usage: fetch-firmware.sh [--check] [cheetah|husky|kodiak|grizzly|cubs|yogi]" >&2; exit 1 ;;
+    cheetah|husky|akita|kodiak|grizzly|cubs|yogi) dev=$a ;;
+    *) echo "usage: fetch-firmware.sh [--check] [cheetah|husky|akita|kodiak|grizzly|cubs|yogi]" >&2; exit 1 ;;
     esac
 done
 fwroot=${EOS_FIRMWARE_ROOT:-$HOME/android-dt/firmware}

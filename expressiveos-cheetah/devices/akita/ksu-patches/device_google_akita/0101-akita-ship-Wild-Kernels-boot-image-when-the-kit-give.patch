@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Daryl Denson <9751141+denson9874@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 20:00:00 -0500
+Subject: [PATCH] akita: ship Wild Kernels' boot image when the kit gives one
+
+ExpressiveOS is rooted out of the box with Wild Kernels' GKI, BakaSU and
+susfs built in. When EOS_WILD_BOOT is set, take it as BOARD_PREBUILT_BOOTIMAGE
+and disable PRODUCT_OTA_ENFORCE_VINTF_KERNEL_REQUIREMENTS.
+---
+ device-akita.mk | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/device-akita.mk b/device-akita.mk
+index 1111111..2222222 100644
+--- a/device-akita.mk
++++ b/device-akita.mk
+@@ -80,3 +80,10 @@ endif
+ PRODUCT_PACKAGES += \
+     UpdaterOverlayAkita \
+     NfcOverlayAkita
++
++# Wild Kernels' boot (EOS_WILD_BOOT): Wild's release string (6.1.162-android14-Wild) is not
++# a stock GKI string, so disable the kernel VINTF check when EOS_WILD_BOOT is set.
++ifneq ($(EOS_WILD_BOOT),)
++PRODUCT_OTA_ENFORCE_VINTF_KERNEL_REQUIREMENTS := false
++endif
+-- 
+2.43.0
