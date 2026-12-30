@@ -4,7 +4,7 @@
 # /product/media/bootanimation.zip; product makefiles are read before that Android.mk.
 # Every ExpressiveOS phone (devices/<device>.conf) ships it: the canvas is drawn 1:1 and
 # centred on any screen (README.md, "On the other phones").
-ifneq ($(filter eos_cheetah eos_husky eos_akita eos_kodiak eos_grizzly eos_cubs eos_yogi,$(TARGET_PRODUCT)),)
+ifneq ($(filter eos_cheetah eos_shiba eos_husky eos_akita eos_kodiak eos_grizzly eos_cubs eos_yogi,$(TARGET_PRODUCT)),)
 TARGET_BOOTANIMATION := vendor/extra/bootanimation/bootanimation.zip
 # The Silk Aurora (persist.sys.bootanim.name=silk_aurora) and Kinetic Bloom
 # (persist.sys.bootanim.name=kinetic_bloom) styles selectable in Expressive Studio,

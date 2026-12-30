@@ -29,6 +29,11 @@ export const DEVICE_PALETTES: Record<string, Palette> = {
 		name: "Hazel Meadow",
 		petals: [tone("#EEF2D2", "#B9C77E", "#6E7F35"), tone("#F8E8BE", "#DDB45E", "#9A7426"), tone("#F7F3E6", "#D5CBA9", "#8E8566"), tone("#D2E3BF", "#86A86F", "#46663A")],
 	},
+	// Pixel 8: rose, mint, hazel and obsidian, after its colours
+	shiba: {
+		name: "Rose Garden",
+		petals: [tone("#FFE1E4", "#F2A3AE", "#C25A6B"), tone("#DDF6EA", "#93DDBC", "#3F9E77"), tone("#F1ECE2", "#C9BBA0", "#857559"), tone("#E1E4EA", "#9AA2B2", "#4A5263")],
+	},
 	// Pixel 8 Pro: bay blue, mint, porcelain and sky
 	husky: {
 		name: "Bay Breeze",
