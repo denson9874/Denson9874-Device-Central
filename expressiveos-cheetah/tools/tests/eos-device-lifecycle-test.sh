@@ -80,11 +80,28 @@ printf '%s-target_files.zip\n' "$YOGI_BASE" > "$REL/expressiveos-yogi/target-fil
 printf '1234567890' > "$REL/expressiveos-yogi/target-files/$YOGI_BASE-target_files.zip"
 touch "$REL/expressiveos-yogi/$YOGI_BASE-fastboot.zip"
 
-# Fake rclone returning exact 10-byte size for akita target-files
+# husky: marked .uploaded AND target-files on R2, but NOT yet in flasher.json -> release zips MUST stay!
+HUSKY_BASE="ExpressiveOS-17.0-20261230-husky-2.0.3-Official"
+mkdir -p "$REL/expressiveos-husky/target-files"
+printf '%s-target_files.zip\n' "$HUSKY_BASE" > "$REL/expressiveos-husky/target-files/LATEST"
+printf '1234567890' > "$REL/expressiveos-husky/target-files/$HUSKY_BASE-target_files.zip"
+touch "$REL/expressiveos-husky/$HUSKY_BASE-fastboot.zip" \
+      "$REL/expressiveos-husky/$HUSKY_BASE-fastboot.zip.uploaded"
+
+# Fake rclone returning exact 10-byte size for akita & husky target-files, and flasher.json entries
 cat > "$RCLONE" <<EOF
 #!/usr/bin/env bash
 if [[ "\$1" = lsf ]]; then
     echo "10|${AKITA_BASE}-target_files.zip"
+    echo "10|${HUSKY_BASE}-target_files.zip"
+    exit 0
+fi
+if [[ "\$1" = cat && "\$2" == *"/akita/flasher.json" ]]; then
+    echo '{"releases":[{"zip":{"file":"${AKITA_BASE}-fastboot.zip"}}]}'
+    exit 0
+fi
+if [[ "\$1" = cat && "\$2" == *"/husky/flasher.json" ]]; then
+    echo '{"releases":[]}'
     exit 0
 fi
 exit 1
@@ -147,7 +164,12 @@ out=$("${run_env[@]}" bash "$tools/eos-device-stage.sh" --check akita "$TOP" 2>&
 DESC="eos-device-stage.sh detects evicted akita needs-fetch"
 check grep -qx 'STAGE=OK akita (needs-fetch cp4a.261205.008.b2)' <<<"$(tail -n 1 <<<"$out")"
 
-# 6. server-cleanup.sh list delegates cleanly and ends CLEANUP=LISTED
+# 6. husky has .uploaded but flasher.json does NOT list its fastboot zip -> release zips MUST stay!
+out=$("${run_env[@]}" bash "$tools/eos-device-evict.sh" --include-releases husky 2>&1)
+DESC="husky release zips protected when flasher.json lacks fastboot zip"
+check test -f "$REL/expressiveos-husky/$HUSKY_BASE-fastboot.zip"
+
+# 7. server-cleanup.sh list delegates cleanly and ends CLEANUP=LISTED
 out=$("${run_env[@]}" bash "$tools/server-cleanup.sh" list akita 2>&1)
 DESC="server-cleanup.sh list ends CLEANUP=LISTED"
 check grep -qx 'CLEANUP=LISTED' <<<"$(tail -n 1 <<<"$out")"
