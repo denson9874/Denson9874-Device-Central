@@ -77,11 +77,14 @@ step() {   # step <title> <regex> <command>...: run it; its last line must match
     echo "== $title"
     "$@" 2>&1 | tee -- "$work/step.log" || rc=$?
     ((rc == 0)) || fail "$title: ${1##*/} failed"
-    tail -1 "$work/step.log" | grep -qxE -- "$want" || fail "$title: ${1##*/} didn't end with $want"
+    grep -qxE -- "$want" < <(tail -1 "$work/step.log") || fail "$title: ${1##*/} didn't end with $want"
 }
 work=$(mktemp -d "${TMPDIR:-/tmp}/eos-images.XXXXXX")
 trap 'rc=$?; rm -rf -- "$work"; [[ $done = 1 ]] || { echo "BUILD_EXIT=1"; exit $(( rc ? rc : 1 )); }' EXIT
 
+if [[ -f "$kit/firmware/$EOS_DEVICE.conf" ]]; then
+    step "stage device" 'STAGE=OK.*' "$kit/tools/eos-device-stage.sh" "$EOS_DEVICE" "$top"
+fi
 step "prepare.sh" 'PREPARE_OK.*' "$kit/prepare.sh" "$top"
 step "keys: tree" 'KEYS_CHECK=(OK|UNPINNED)' "$kit/tools/eos-keys-check.sh" tree "$top"
 step "keys: build variables" 'KEYS_CHECK=(OK|UNPINNED)' "$kit/tools/eos-keys-check.sh" vars "$top"
@@ -230,7 +233,7 @@ if [[ $EOS_QUICK = 1 ]]; then
     mapfile -t files < <(fastboot_files)
     # As eos-pack.sh checks the zip (fastboot_files always adds super_empty.img or vendor_kernel_boot.img)
     for need in init_boot.img vbmeta.img; do
-        printf '%s\n' "${files[@]}" | grep -qxF -- "$need" || fail "$EOS_PRODUCT_OUT/fastboot-info.txt doesn't flash ${need%.img}"
+        grep -qxF -- "$need" < <(printf '%s\n' "${files[@]}") || fail "$EOS_PRODUCT_OUT/fastboot-info.txt doesn't flash ${need%.img}"
     done
     files=("${files[@]/#/$EOS_PRODUCT_OUT/}")
     [[ $EOS_KSU != wild ]] || files+=("$EOS_KSU_OUT/boot-stock.img")
