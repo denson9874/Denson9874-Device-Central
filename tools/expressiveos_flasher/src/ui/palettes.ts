@@ -34,6 +34,11 @@ export const DEVICE_PALETTES: Record<string, Palette> = {
 		name: "Bay Breeze",
 		petals: [tone("#D3E6FF", "#82B2F5", "#3E6FC4"), tone("#DAF7EB", "#8FE0C2", "#3FA889"), tone("#FCF5EC", "#EBDCC6", "#B79F7E"), tone("#E0EDFF", "#A9C8F4", "#5E86C9")],
 	},
+	// Pixel 8a: aloe green, bay blue, porcelain and mint
+	akita: {
+		name: "Aloe Dew",
+		petals: [tone("#D4F5E2", "#7ED6A7", "#2F9664"), tone("#D3E6FF", "#82B2F5", "#3E6FC4"), tone("#FCF5EC", "#EBDCC6", "#B79F7E"), tone("#E0F7EE", "#9CE2C5", "#44A882")],
+	},
 	// Pixel 11: teal, aqua, seafoam and indigo
 	cubs: {
 		name: "Lagoon",

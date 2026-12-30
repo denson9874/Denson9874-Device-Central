@@ -720,7 +720,7 @@ class FlasherPublishTest(unittest.TestCase):
     def test_device_and_name(self):
         husky = self.make_release(device="husky")
         self.assertFAIL(self.run_publish("cheetah", husky), "is a husky build, not cheetah's")
-        self.assertFAIL(self.run_publish("panther", husky), "isn't one of cheetah husky kodiak grizzly cubs yogi")
+        self.assertFAIL(self.run_publish("panther", husky), "isn't one of cheetah husky akita kodiak grizzly cubs yogi")
         z = self.make_release()
         bad = {
             "ExpressiveOS-17.0-2026103-cheetah-1.0-OFFICIAL-fastboot.zip": "isn't named",
