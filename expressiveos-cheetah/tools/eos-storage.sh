@@ -51,7 +51,7 @@ finish() {
     done=1; echo "STORAGE=OK"; exit 0
 }
 kit="$(cd "$(dirname -- "$(readlink -f -- "$0")")/.." && pwd)"
-PHONES="cheetah husky kodiak grizzly cubs yogi"
+PHONES="cheetah husky akita kodiak grizzly cubs yogi"
 usage="usage: eos-storage.sh list | drive <phone>|all [--dry-run] | prune [<phone>] [--dry-run]"
 mode=${1:-list}; [[ $# -gt 0 ]] && shift
 dry=0 which='' named=0
@@ -75,7 +75,7 @@ T=$(mktemp -d) || fail "can't make a temp folder"
 # has_remote <name>: rclone has that remote, from its config or from RCLONE_CONFIG_<NAME>_TYPE
 has_remote() {
     local v="RCLONE_CONFIG_${1^^}_TYPE"
-    [[ -n ${!v:-} ]] || rc listremotes 2> /dev/null | grep -qx -- "$1:"
+    [[ -n ${!v:-} ]] || grep -qx -- "$1:" < <(rc listremotes 2> /dev/null)
 }
 # lsd <remote folder> <out>: its files as <bytes>|<name>; a folder that isn't there (rclone's
 # exit 3) has none. Any other failure returns 1
@@ -260,7 +260,7 @@ print("\n".join(sorted(made, key=key)))' "$T/drive.all" "$p" "$BASE" "$(date -r 
             || fail "can't order $DRIVE/$p/'s releases"
         n=$(wc -l < "$T/rels")
         if (( n > 2 )); then
-            tail -n 2 "$T/rels" | grep -qxF -- "$BASE" || fail "$BASE wouldn't be one of the newest two on Drive: $(tr '\n' ' ' < "$T/rels")"
+            grep -qxF -- "$BASE" < <(tail -n 2 "$T/rels") || fail "$BASE wouldn't be one of the newest two on Drive: $(tr '\n' ' ' < "$T/rels")"
             while IFS= read -r old; do
                 if [[ $dry = 1 ]]; then echo "would move $DRIVE/$p/$old to Drive's trash"
                 elif rc purge --drive-use-trash=true "$DRIVE/$p/$old" > "$T/rclone.log" 2>&1; then echo "moved $DRIVE/$p/$old to Drive's trash"

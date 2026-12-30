@@ -27,7 +27,7 @@ endif
 # EOS_V4A=aidl, the AIDL driver and the effects config that loads it (an AIDL effect HAL in a
 # vendor this tree builds, with no audio_effects_config.xml of its own; the device tree labels
 # the driver's viper.control service). The Pixel 11s' vendor is Google's image: see aidl-overlay.
-ifneq ($(filter eos_husky,$(TARGET_PRODUCT)),)
+ifneq ($(filter eos_husky eos_akita,$(TARGET_PRODUCT)),)
 
 PRODUCT_SOONG_NAMESPACES += \
     vendor/extra/viper4android
