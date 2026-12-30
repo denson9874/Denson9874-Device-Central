@@ -4,7 +4,7 @@
 # vendor/expressiveos/overlay/common in PRODUCT_PACKAGE_OVERLAYS and wins over it.
 # Every ExpressiveOS phone (devices/<device>.conf) ships it: the system scales and crops the
 # 1440x3120 PNG to each screen (README.md, "On the other phones").
-ifneq ($(filter eos_cheetah eos_husky eos_akita eos_kodiak eos_grizzly eos_cubs eos_yogi,$(TARGET_PRODUCT)),)
+ifneq ($(filter eos_cheetah eos_shiba eos_husky eos_akita eos_kodiak eos_grizzly eos_cubs eos_yogi,$(TARGET_PRODUCT)),)
 
 # The first-boot wallpaper. WallpaperManager.openRawDefaultWallpaper() reads
 # ro.config.wallpaper before the CMF path and before framework-res's default_wallpaper
