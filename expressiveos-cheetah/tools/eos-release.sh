@@ -32,7 +32,12 @@ t=$(mktemp) || { echo "can't make a temporary file"; echo "RELEASE=FAIL"; exit 1
 trap 'rm -f -- "$t"; [[ $done = 1 ]] || echo "RELEASE=FAIL"' EXIT
 fail() { echo "FAIL: $*"; exit 1; }
 
-[[ $# -ge 2 ]] || fail "usage: eos-release.sh <flasher_publish.py> <phone>..."
+evict=${EOS_EVICT_AFTER_RELEASE:-0}
+if [[ "${1:-}" = --evict ]]; then
+    evict=1
+    shift
+fi
+[[ $# -ge 2 ]] || fail "usage: eos-release.sh [--evict] <flasher_publish.py> <phone>..."
 flasher=$1
 shift
 [[ -f $flasher ]] || fail "no $flasher (the web installer's publish script)"
@@ -91,6 +96,12 @@ for d in "${all[@]}"; do
     timed web "$d" "$s"
 
     echo "DEVICE $d: RELEASE=OK (released, OTA packages on R2, on the web installer)"
+    if [[ "$evict" = 1 ]]; then
+        header "$d" eos-device-evict.sh
+        if ! bash "$kit/tools/eos-device-evict.sh" --include-firmware --include-releases "$d"; then
+            echo "note: $d: post-release eviction exited non-zero (release itself succeeded)"
+        fi
+    fi
 done
 echo "OK: released: ${all[*]}"
 echo "next: the feed's pull request (expressiveos-progress, query feed, prints each phone's feed files)"
