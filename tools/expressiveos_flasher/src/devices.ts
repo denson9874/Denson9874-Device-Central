@@ -10,6 +10,7 @@ export interface DeviceInfo {
 
 export const DEVICES: DeviceInfo[] = [
 	{ codename: "cheetah", model: "Pixel 7 Pro", year: 2022 },
+	{ codename: "shiba", model: "Pixel 8", year: 2023 },
 	{ codename: "husky", model: "Pixel 8 Pro", year: 2023 },
 	{ codename: "akita", model: "Pixel 8a", year: 2024 },
 	{ codename: "cubs", model: "Pixel 11", year: 2026 },

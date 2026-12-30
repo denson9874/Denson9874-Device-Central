@@ -45,7 +45,7 @@ import zipfile
 from dataclasses import dataclass
 from typing import BinaryIO, NoReturn
 
-DEVICES = ("cheetah", "husky", "akita", "kodiak", "grizzly", "cubs", "yogi")
+DEVICES = ("cheetah", "shiba", "husky", "akita", "kodiak", "grizzly", "cubs", "yogi")
 DEFAULT_REMOTE = "r2:denson9874-ota"
 DEFAULT_PREFIX = "expressiveos/v2"
 PREFIXES = ("expressiveos", "expressiveos/v2")

@@ -1,6 +1,6 @@
 // The Worker's request checks, apart from the Workers runtime so the tests can run them.
 
-export const DEVICES = ["cheetah", "husky", "akita", "kodiak", "grizzly", "cubs", "yogi"] as const;
+export const DEVICES = ["cheetah", "shiba", "husky", "akita", "kodiak", "grizzly", "cubs", "yogi"] as const;
 
 /** A file of one of the device's releases, as flasher_publish.py names them. */
 export function releaseFileRe(device: string): RegExp {
