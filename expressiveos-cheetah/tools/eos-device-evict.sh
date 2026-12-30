@@ -107,7 +107,7 @@ warm_norm=" ${warm_raw//,/ } "
 is_warm() { [[ $warm_norm == *" $1 "* ]]; }
 
 # Safety locks & active-build guard when actually deleting
-build_running() { pgrep -u "$(id -u)" -f 'soong_ui|bin/ninja|prebuilts/siso/[a-z0-9_-]+/siso' >/dev/null 2>&1; }
+build_running() { pgrep -u "$(id -u)" -f 'soong_ui|bin/ninja|prebuilts/siso/[a-z0-9_-]+/siso|flasher_publish\.py|eos-release\.sh|eos-ota\.sh|eos-pack\.sh' >/dev/null 2>&1; }
 eos_session() {
     command -v tmux >/dev/null 2>&1 || return 1
     local s
@@ -216,6 +216,17 @@ release_verified_on_r2() {
             echo "  note: $dev: $rtf not found in $r2_tf (skipping release zips)"
             return 1
         fi
+    fi
+
+    # Also verify flasher.json on R2 lists this release's fastboot zip so we never evict
+    # before flasher_publish.py has finished uploading it.
+    local r2_flasher="$r2_remote/${r2_prefix}flasher.json"
+    local flasher_json
+    flasher_json=$(timeout 60 "$rclone_bin" cat "$r2_flasher" 2>/dev/null) \
+        || { echo "  note: $dev: cannot read $r2_flasher (skipping release zips)"; return 1; }
+    if ! grep -qF -- "${base}-fastboot.zip" <<<"$flasher_json"; then
+        echo "  note: $dev: ${base}-fastboot.zip not listed in $r2_flasher (skipping release zips)"
+        return 1
     fi
     return 0
 }
