@@ -104,8 +104,11 @@ images)
     ex=$top/$EOS_DEVICE_TREE/extract-images.sh
     [[ -f $ex ]] || fail "$EOS_DEVICE_TREE has no extract-images.sh"
     in_top "$imgs"
-    # Name, size and time stand for the zip (hashing 15 GB on every build would add minutes)
-    stamp="${zip##*/} $(stat -c '%s %Y' -- "$zip")"
+    # Name, size and time stand for the zip (hashing 15 GB on every build would add minutes);
+    # line 2 tracks extract-images.sh so extractor updates regenerate the images dir while
+    # keeping line 1 unchanged for eos-images.sh.
+    ex_sha=$(sha256sum -- "$ex" | cut -d' ' -f1)
+    stamp="${zip##*/} $(stat -c '%s %Y' -- "$zip")"$'\n'"extract-images.sh $ex_sha"
     if [[ "$(cat "$imgs/.eos-source" 2>/dev/null)" = "$stamp" && -f $imgs/Android.mk ]]; then
         echo "unchanged: vendor/google/$EOS_DEVICE-images (from ${zip##*/})"
     else
